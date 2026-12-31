@@ -1,6 +1,7 @@
 use crate::state::{AppState, AudioTrack};
 use axum::{
     extract::{Request, State},
+    http::{HeaderMap, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -47,7 +48,12 @@ pub async fn require_token(
     }
 
     let Some(ref expected) = state.api_token else {
-        return next.run(request).await;
+        // Without a token, any page the user visits could drive the API.
+        return if is_cross_origin(request.headers()) {
+            crate::handlers::AppError::forbidden("Cross-origin request").into_response()
+        } else {
+            next.run(request).await
+        };
     };
 
     if bearer_token_eq(&request, expected)
@@ -61,6 +67,20 @@ pub async fn require_token(
 
 fn unauthorized() -> Response {
     crate::handlers::AppError::unauthorized().into_response()
+}
+
+/// Whether a browser sent this from a page of another host. CORS does not cover
+/// WebSockets or simple POSTs. Clients other than browsers send no Origin.
+fn is_cross_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    let origin_host = origin.to_str().ok().and_then(|o| o.split_once("://"));
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    match (origin_host, host) {
+        (Some((_, origin_host)), Some(host)) => !origin_host.eq_ignore_ascii_case(host),
+        _ => true,
+    }
 }
 
 fn bearer_token_eq(request: &Request, expected: &str) -> bool {
@@ -255,6 +275,23 @@ mod tests {
         assert!(!verify_query_token("secret", "/ws/", q));
         assert!(!verify_query_token("secret", "/ws", Some("token=wrong")));
         assert!(!verify_query_token("secret", "/ws", None));
+    }
+
+    #[test]
+    fn only_a_page_of_another_host_is_cross_origin() {
+        let cross = |origin: Option<&'static str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, "localhost:8888".parse().unwrap());
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, origin.parse().unwrap());
+            }
+            is_cross_origin(&headers)
+        };
+        assert!(!cross(None));
+        assert!(!cross(Some("http://localhost:8888")));
+        assert!(cross(Some("https://evil.example")));
+        assert!(cross(Some("http://localhost:3000")));
+        assert!(cross(Some("null")));
     }
 
     #[test]
