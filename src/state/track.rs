@@ -213,23 +213,21 @@ impl AppState {
 
     /// In saved order; tracks not in the order list follow, newest first.
     pub async fn list_tracks(&self) -> Vec<AudioTrack> {
+        redis_or!("reading tracks", self.try_list_tracks().await, Vec::new())
+    }
+
+    pub(super) async fn try_list_tracks(&self) -> redis::RedisResult<Vec<AudioTrack>> {
+        let mut pipe = redis::pipe();
+        pipe.hgetall(REDIS_KEY_TRACKS)
+            .lrange(REDIS_KEY_TRACKS_ORDER, 0, -1);
         let mut conn = self.redis.clone();
-        let all: HashMap<String, String> = redis_or!(
-            "reading tracks",
-            conn.hgetall(REDIS_KEY_TRACKS).await,
-            HashMap::new()
-        );
+        let (all, order): (HashMap<String, String>, Vec<String>) =
+            pipe.query_async(&mut conn).await?;
         let mut by_id: HashMap<String, AudioTrack> = all
             .values()
             .filter_map(|s| AudioTrack::from_redis_json(s))
             .map(|t| (t.id.clone(), t))
             .collect();
-
-        let order: Vec<String> = redis_or!(
-            "reading track order",
-            conn.lrange(REDIS_KEY_TRACKS_ORDER, 0, -1).await,
-            Vec::new()
-        );
         let mut tracks: Vec<AudioTrack> = order.iter().filter_map(|id| by_id.remove(id)).collect();
 
         let mut rest: Vec<AudioTrack> = by_id.into_values().collect();
@@ -239,7 +237,7 @@ impl AppState {
                 .then_with(|| a.id.cmp(&b.id))
         });
         tracks.extend(rest);
-        tracks
+        Ok(tracks)
     }
 
     /// Tracks no playlist holds, in library order.
@@ -372,45 +370,39 @@ impl AppState {
             }
         }
 
-        let cached = cached_video_ids(&self.cache_dir);
-        if cached.is_empty() {
+        if self.restoring.swap(true, Ordering::SeqCst) {
             return;
         }
-
-        if self
-            .restoring
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
-
         let state = self.clone();
         tokio::spawn(async move {
-            // Cleared on drop, so a panic or early return cannot latch the flag
-            // and disable restore for the rest of the process.
+            // Cleared on drop, so a panic or early return cannot latch the flag.
             let _guard = RestoreGuard(&state);
+            let cache_dir = state.cache_dir.clone();
+            let cached = tokio::task::spawn_blocking(move || cached_video_ids(&cache_dir))
+                .await
+                .unwrap_or_default();
+            if cached.is_empty() {
+                return;
+            }
             tracing::info!(
                 "Tracks key missing: restoring {} track(s) from audio_cache",
                 cached.len()
             );
+            // Written in one step at the end: a partly filled key would keep an
+            // interrupted restore from ever resuming.
+            let mut pipe = redis::pipe();
+            pipe.atomic();
             for (video_id, path) in cached {
                 let track = state.refetch_track_metadata(&video_id, &path).await;
-                let json_str = match track.to_redis_json() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!("Failed to serialize restored track {video_id}: {e}");
-                        continue;
+                match track.to_redis_json() {
+                    Ok(s) => {
+                        pipe.hset_nx(REDIS_KEY_TRACKS, &video_id, s).ignore();
                     }
-                };
-                let mut conn = state.redis.clone();
-                if let Err(e) = conn
-                    .hset::<_, _, _, ()>(REDIS_KEY_TRACKS, &video_id, json_str)
-                    .await
-                {
-                    tracing::warn!("Redis error restoring track {video_id}: {e}");
+                    Err(e) => tracing::warn!("Failed to serialize restored track {video_id}: {e}"),
                 }
             }
+            let mut conn = state.redis.clone();
+            warn_redis!("restoring tracks", pipe.query_async(&mut conn).await);
             state.broadcast_tracks();
             tracing::info!("Track restore finished");
         });

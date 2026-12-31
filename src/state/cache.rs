@@ -6,6 +6,7 @@ use super::track::{cached_video_ids, mtime_f64};
 use super::{AppState, audio_file_name, is_upload_id, now_f64};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 /// Minimum age before an unclaimed cache file counts as garbage: a download
 /// publishes its file moments before it registers the track.
@@ -19,8 +20,12 @@ struct CacheFile {
 }
 
 impl AppState {
-    pub async fn cache_report(&self) -> CacheReport {
-        let (tracks, files) = tokio::join!(self.list_tracks(), self.cache_files());
+    pub async fn cache_report(&self) -> redis::RedisResult<CacheReport> {
+        // Without a complete library every file would look unclaimed.
+        let restoring = self.restoring.load(Ordering::SeqCst);
+        let (tracks, files) = tokio::join!(self.try_list_tracks(), self.cache_files());
+        let tracks = tracks?;
+        let library_known = !restoring && !tracks.is_empty();
 
         let registered: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
         let cached: HashSet<&str> = files.iter().map(|f| f.id.as_str()).collect();
@@ -28,7 +33,11 @@ impl AppState {
         let total_bytes = files.iter().map(|f| f.bytes).sum();
         let mut orphans: Vec<OrphanFile> = files
             .iter()
-            .filter(|f| !registered.contains(f.id.as_str()) && f.age_secs > ORPHAN_MIN_AGE_SECS)
+            .filter(|f| {
+                library_known
+                    && !registered.contains(f.id.as_str())
+                    && f.age_secs > ORPHAN_MIN_AGE_SECS
+            })
             // An upload cannot be downloaded again.
             .filter(|f| !is_upload_id(&f.id))
             .map(|f| OrphanFile {
@@ -44,18 +53,18 @@ impl AppState {
             .cloned()
             .collect();
 
-        CacheReport {
+        Ok(CacheReport {
             total_bytes,
             file_count: files.len(),
             orphans,
             missing,
-        }
+        })
     }
 
     /// Delete the cache files nothing claims, returning how many and how many
     /// bytes. Recomputed, since the report a client acts on may be stale.
-    pub async fn remove_orphans(&self) -> (usize, u64) {
-        let orphans = self.cache_report().await.orphans;
+    pub async fn remove_orphans(&self) -> redis::RedisResult<(usize, u64)> {
+        let orphans = self.cache_report().await?.orphans;
         let mut removed = 0;
         let mut freed = 0;
         for orphan in orphans {
@@ -74,7 +83,7 @@ impl AppState {
         if removed > 0 {
             tracing::info!("Removed {removed} orphaned cache file(s), freeing {freed} byte(s)");
         }
-        (removed, freed)
+        Ok((removed, freed))
     }
 
     pub async fn with_file_status(&self, tracks: Vec<AudioTrack>) -> Vec<TrackJson> {

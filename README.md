@@ -264,7 +264,7 @@ All state lives in Redis, so tracks, devices and queued play commands survive re
 
 The play-next queue is a per-device Redis list of unique entries (`{track_id}#{millis}`, the same format as AudioPlayer tokens). A queued playback uses its entry as the token, so consumption is an exact `LREM` value match: the entry is removed once playback is confirmed (`AudioPlayer.PlaybackStarted`) or fails (`PlaybackFailed`, so an unplayable item never jams the queue). A discarded ENQUEUE or a re-delivered event therefore never loses or double-consumes a track, and removing an item from the Web UI can never delete the wrong one. When a track finishes, the next is chosen in priority order: pending play command → play-next queue → playback mode.
 
-If the track metadata hash is lost (Redis wiped, say), the next `GET /api/tracks` rebuilds it in the background from the m4a filenames in `audio_cache/`, re-fetching metadata via yt-dlp; file mtime becomes the registration time to preserve ordering, and a `tracks_update` is broadcast when done. The custom order itself cannot be recovered — those tracks fall back to newest-first.
+If the track metadata hash is lost (Redis wiped, say), the next `GET /api/tracks` rebuilds it in the background from the m4a filenames in `audio_cache/`, re-fetching metadata via yt-dlp and writing every entry at once, so an interrupted rebuild starts over; file mtime becomes the registration time to preserve ordering, and a `tracks_update` is broadcast when done. The custom order itself cannot be recovered — those tracks fall back to newest-first.
 
 ### Supported Sites
 
@@ -383,7 +383,7 @@ A live stream is queued from zero instead: it has no position to match, and the 
 The cache directory and the library drift apart in both directions, and neither direction is visible from the track list alone. `GET /api/cache` reports both, and the 「メンテナンス」 panel is where they surface:
 
 - **Missing audio** — a track registered with no file behind it (Redis restored from a backup, a file deleted by hand). It fails only when an Echo is asked for it, so the library list marks the row 「音源なし」 and 「欠損を再取得」 re-downloads every such track. Live and streamed tracks never had a file and are never counted; a lost upload is marked but has to be uploaded again.
-- **Orphaned files** — a cached file no registered track claims, left by a deletion that could not reach Redis. 「不要を削除」 removes them. Only files older than ten minutes count: a download publishes its file into the cache moments before it registers the track, and a young unclaimed file is far more likely to be a download landing right now.
+- **Orphaned files** — a cached file no registered track claims, left by a deletion that could not reach Redis. 「不要を削除」 removes them. Nothing is reported while the library is empty or being rebuilt, when every file would look unclaimed. Only files older than ten minutes count: a download publishes its file into the cache moments before it registers the track, and a young unclaimed file is far more likely to be a download landing right now.
 
 A recovery is an ordinary download, which prepends — right for a track being added, wrong for one being repaired. So the order list is snapshotted first and each finished track is put back just after the last id that preceded it there and is still present, which leaves the rest of the order exactly as concurrent edits left it.
 
