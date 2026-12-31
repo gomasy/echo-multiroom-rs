@@ -139,7 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(state);
 
     println!("══════════════════════════════════════════");
-    println!("  YouTube MultiRoom Server {VERSION}");
+    println!("  Echo MultiRoom Server {VERSION}");
     if dotenv_loaded {
         println!("  Config   → loaded .env");
     }

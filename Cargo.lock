@@ -393,6 +393,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
+name = "echo-multiroom"
+version = "1.9.6"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "dotenvy",
+ "hmac",
+ "libc",
+ "openssl",
+ "redis",
+ "reqwest",
+ "rust-i18n",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2249,32 +2275,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
-]
-
-[[package]]
-name = "youtube-multiroom"
-version = "1.9.6"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "dotenvy",
- "hmac",
- "libc",
- "openssl",
- "redis",
- "reqwest",
- "rust-i18n",
- "serde",
- "serde_json",
- "sha2",
- "time",
- "tokio",
- "tokio-util",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "url",
 ]
 
 [[package]]

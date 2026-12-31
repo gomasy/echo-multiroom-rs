@@ -60,7 +60,7 @@ export function LibraryTools({ onUnauthorized, showToast }: Props) {
   function save() {
     return busyWhile(async () => {
       const doc = await exportLibrary(onUnauthorized);
-      saveAs(doc, `youtube-multiroom-${new Date().toISOString().slice(0, 10)}.json`);
+      saveAs(doc, `echo-multiroom-${new Date().toISOString().slice(0, 10)}.json`);
       showToast(t("tools.exported"));
     });
   }

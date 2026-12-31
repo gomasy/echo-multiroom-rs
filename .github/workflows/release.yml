@@ -41,15 +41,15 @@ jobs:
         run: cargo build --release --locked
       - name: Package
         run: |
-          mkdir -p pkg/youtube-multiroom/front
-          cp target/release/youtube-multiroom pkg/youtube-multiroom/
-          cp -r front/dist pkg/youtube-multiroom/front/dist
-          tar -C pkg -czf "youtube-multiroom-${{ matrix.target }}.tar.gz" youtube-multiroom
+          mkdir -p pkg/echo-multiroom/front
+          cp target/release/echo-multiroom pkg/echo-multiroom/
+          cp -r front/dist pkg/echo-multiroom/front/dist
+          tar -C pkg -czf "echo-multiroom-${{ matrix.target }}.tar.gz" echo-multiroom
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.target }}
-          path: youtube-multiroom-*.tar.gz
+          path: echo-multiroom-*.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -68,5 +68,5 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
-          files: ${{ runner.temp }}/binaries/youtube-multiroom-*.tar.gz
+          files: ${{ runner.temp }}/binaries/echo-multiroom-*.tar.gz
           generate_release_notes: true

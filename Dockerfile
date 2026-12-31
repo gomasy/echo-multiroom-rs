@@ -79,9 +79,9 @@ COPY --from=deno /bin/deno /usr/local/bin/
 ENV PATH="/root/.local/bin:${PATH}"
 WORKDIR /app
 COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
-COPY --from=backend /app/target/release/youtube-multiroom .
+COPY --from=backend /app/target/release/echo-multiroom .
 COPY --from=frontend /app/front/dist front/dist
 COPY --from=frontend /app/front/locales front/locales
 RUN mkdir audio_cache
 EXPOSE 8888
-CMD ["./youtube-multiroom"]
+CMD ["./echo-multiroom"]

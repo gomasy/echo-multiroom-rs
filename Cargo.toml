@@ -1,5 +1,5 @@
 [package]
-name = "youtube-multiroom"
+name = "echo-multiroom"
 version = "1.9.6"
 edition = "2024"
 

@@ -680,7 +680,7 @@ mod tests {
     fn staging_test_dir(label: &str) -> PathBuf {
         let seq = DOWNLOAD_ATTEMPT_SEQ.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
-            "youtube-multiroom-{label}-{}-{seq}",
+            "echo-multiroom-{label}-{}-{seq}",
             std::process::id()
         ))
     }

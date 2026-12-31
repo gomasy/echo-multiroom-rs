@@ -1,4 +1,4 @@
-# YouTube MultiRoom
+# Echo MultiRoom
 
 A Spotify Connect-style system for simultaneously playing YouTube audio on multiple Amazon Echo Dot devices.
 Built with axum + tokio (backend) and React + TypeScript (frontend).
@@ -6,7 +6,7 @@ Built with axum + tokio (backend) and React + TypeScript (frontend).
 ## Project Structure
 
 ```
-youtube-multiroom-rs/
+echo-multiroom-rs/
 ├── build.rs                # Embed git hash & build date
 ├── .env.example            # Environment variable template
 ├── .github/workflows/      # build-image (ghcr.io), check (clippy/fmt/test), release
@@ -106,7 +106,7 @@ These can also live in a `.env` file in the working directory, loaded automatica
 
 ```bash
 ngrok http 8888                                     # Tunnel, in another terminal
-REDIS_URL=redis://127.0.0.1/ ./target/release/youtube-multiroom
+REDIS_URL=redis://127.0.0.1/ ./target/release/echo-multiroom
 ```
 
 Access the Web UI at `http://localhost:8888`. For development, `cd front && npm run dev` runs `cargo run` and `parcel watch` together.
@@ -142,18 +142,18 @@ A multi-arch (amd64/arm64) image is built by GitHub Actions and published to GHC
 docker run -d -p 8888:8888 \
   -e REDIS_URL=redis://<redis-host>/ \
   -e API_TOKEN=your-secret-token \
-  ghcr.io/gomasy/youtube-multiroom-rs
+  ghcr.io/gomasy/echo-multiroom-rs
 ```
 
-To build locally: `docker build -t youtube-multiroom .`
+To build locally: `docker build -t echo-multiroom .`
 
 ### GitHub Releases
 
 Pre-built x86_64 and aarch64 Linux binaries (with `front/dist/` bundled) are published on version tags. `yt-dlp`, `ffmpeg` and Redis are still needed on the host.
 
 ```bash
-tar xzf youtube-multiroom-aarch64-unknown-linux-gnu.tar.gz
-cd youtube-multiroom && ./youtube-multiroom
+tar xzf echo-multiroom-aarch64-unknown-linux-gnu.tar.gz
+cd echo-multiroom && ./echo-multiroom
 ```
 
 ### Cross-compilation for Raspberry Pi
@@ -161,7 +161,7 @@ cd youtube-multiroom && ./youtube-multiroom
 ```bash
 rustup target add aarch64-unknown-linux-gnu
 cargo build --release --target aarch64-unknown-linux-gnu
-scp target/aarch64-unknown-linux-gnu/release/youtube-multiroom pi@raspberrypi:~/
+scp target/aarch64-unknown-linux-gnu/release/echo-multiroom pi@raspberrypi:~/
 ```
 
 The binary, `front/dist/`, `yt-dlp` and `ffmpeg` are needed on the Pi.
@@ -169,18 +169,18 @@ The binary, `front/dist/`, `yt-dlp` and `ffmpeg` are needed on the Pi.
 ### systemd Service
 
 ```ini
-# /etc/systemd/system/yt-multiroom.service
+# /etc/systemd/system/echo-multiroom.service
 [Unit]
-Description=YouTube MultiRoom
+Description=Echo MultiRoom
 After=network.target
 
 [Service]
 Type=simple
 User=pi
-WorkingDirectory=/home/pi/youtube-multiroom
+WorkingDirectory=/home/pi/echo-multiroom
 Environment=REDIS_URL=redis://127.0.0.1/
 Environment=API_TOKEN=your-secret-token
-ExecStart=/home/pi/youtube-multiroom/youtube-multiroom
+ExecStart=/home/pi/echo-multiroom/echo-multiroom
 Restart=always
 RestartSec=5
 
@@ -191,7 +191,7 @@ WantedBy=multi-user.target
 ## Alexa Skill Setup
 
 1. Create a custom skill on the [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask)
-2. Interaction Model > JSON Editor: paste `alexa_interaction_model.json` (Japanese, invocation name `youtube プレーヤー`) or `alexa_interaction_model_en.json` (English, `youtube player`). Both declare the same intents; only the invocation name and sample utterances differ
+2. Interaction Model > JSON Editor: paste `alexa_interaction_model.json` (Japanese, invocation name `マルチルーム プレーヤー`) or `alexa_interaction_model_en.json` (English, `multi room player`). Both declare the same intents; only the invocation name and sample utterances differ. The name leaves out "Echo" because Alexa reserves its wake words
 3. Interfaces > enable **Audio Player**
 4. Endpoint > HTTPS > `https://<your-tunnel-url>/alexa`
 5. Test > set to **Development**
@@ -200,6 +200,13 @@ WantedBy=multi-user.target
 A skill can carry several languages: add each under Build > Language settings and paste the matching model into that language's JSON editor. The backend answers in the language the device reports, regardless of which model was built.
 
 When upgrading from an older version, re-paste and rebuild the model — `AMAZON.NextIntent` / `AMAZON.PreviousIntent` (voice skip) and `PlayTrackIntent` / `PlayPlaylistIntent` (naming what to play) were added.
+
+### Upgrading from YouTube MultiRoom
+
+The project was called `youtube-multiroom` up to v1.9. Data carries over: keep the same Redis, and keep `audio_cache/` where it is, since each track records its file's absolute path. What changes:
+
+- The binary, release archive and container image are now `echo-multiroom` (`ghcr.io/gomasy/echo-multiroom-rs`): update unit files and `docker run` commands
+- The invocation name is now 「マルチルーム プレーヤー」 / "multi room player": re-paste and rebuild the interaction model. Until then the old phrase keeps working, while the Web UI shows the new one
 
 ## PWA
 
@@ -211,12 +218,12 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 
 1. Open `http://localhost:8888`
 2. Paste a YouTube URL (auto-extracted on paste), or type keywords and press 検索 to search and pick a result. A playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
-3. Say **「アレクサ、YouTube プレーヤーを開いて」** to each Echo
+3. Say **「アレクサ、マルチルーム プレーヤーを開いて」** to each Echo
 4. Select devices in the Web UI and click play, then say the phrase again on each Echo to start playback
 5. Optionally pick a playback mode (off / loop / repeat one / shuffle) to auto-play the next track, and narrow the scope to a playlist with 再生範囲
 6. Drag the grip handle (⋮⋮) on a row to reorder the library; hold the drag over the pagination buttons to flip pages and drop the track elsewhere
 7. 「次に再生に追加」 appends the selected track to the play-next queue of the selected devices; queued tracks play before the loop/shuffle mode kicks in and can be reviewed or removed on each device card
-8. Say 「アレクサ、次の曲」 / 「アレクサ、前の曲」 while playing to skip; on an Echo Show the on-screen buttons work too. 「アレクサ、YouTube プレーヤーで〇〇をかけて」 plays a track from the library by name, and 「〇〇のプレイリストをかけて」 a playlist
+8. Say 「アレクサ、次の曲」 / 「アレクサ、前の曲」 while playing to skip; on an Echo Show the on-screen buttons work too. 「アレクサ、マルチルーム プレーヤーで〇〇をかけて」 plays a track from the library by name, and 「〇〇のプレイリストをかけて」 a playlist
 9. The ▶ button under 選択中のトラック previews the selected track in the browser
 10. The filter input above the track list searches title and channel (debounced 300 ms, case-insensitive)
 11. Click a playlist name to rename it inline — Enter saves, Escape cancels
@@ -327,7 +334,7 @@ Pasting a YouTube playlist URL (or any YouTube URL with `list=` but no `v=`) bul
 
 ### Naming What to Play
 
-`PlayTrackIntent` (「アレクサ、YouTube プレーヤーで〇〇をかけて」 / "Alexa, ask YouTube Player to play …") plays a library track by name, and `PlayPlaylistIntent` (「〇〇のプレイリストをかけて」) starts a playlist and makes it the selection scope, so what follows comes from it rather than from whatever 再生範囲 was left on. Both are `AMAZON.SearchQuery` slots, so re-paste the interaction model after upgrading.
+`PlayTrackIntent` (「アレクサ、マルチルーム プレーヤーで〇〇をかけて」 / "Alexa, ask multi room player to play …") plays a library track by name, and `PlayPlaylistIntent` (「〇〇のプレイリストをかけて」) starts a playlist and makes it the selection scope, so what follows comes from it rather than from whatever 再生範囲 was left on. Both are `AMAZON.SearchQuery` slots, so re-paste the interaction model after upgrading.
 
 What Alexa hands over is what it heard, not what was typed, so neither side is compared as written: both are folded to lowercase with everything but letters and digits dropped. 「けもの フレンズ」 therefore answers to "けものフレンズ", and a title like `【MV】Hello, World! - Official` to "hello world". A whole name beats a name it merely starts, which beats a name it only mentions; a title match always beats a channel match, so a song is never lost to the uploader of another one; and equal matches go to whichever is earlier in the library order, so a phrase always plays the same thing. Nothing close enough plays nothing at all and says so — an arbitrary track is a worse answer than "I couldn't find it".
 

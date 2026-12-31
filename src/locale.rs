@@ -57,11 +57,11 @@ mod tests {
     fn embedded_catalogs_load_and_substitute() {
         assert_eq!(
             t!("alexa_connected", locale = "en"),
-            "Connected to YouTube MultiRoom. You can control playback from the web interface."
+            "Connected to Echo MultiRoom. You can control playback from the web interface."
         );
         assert_eq!(
             t!("alexa_connected", locale = "ja"),
-            "YouTube マルチルームに接続しました。Web 画面から操作できます。"
+            "Echo マルチルームに接続しました。Web 画面から操作できます。"
         );
         assert_eq!(
             t!("api_added_to_playlist", locale = "en", title = "Song"),

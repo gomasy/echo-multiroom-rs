@@ -32,7 +32,7 @@ jobs:
             arch: arm64
     env:
       PUSH_TO_IMAGES: |
-        ghcr.io/gomasy/youtube-multiroom-rs
+        ghcr.io/gomasy/echo-multiroom-rs
     steps:
       - uses: actions/checkout@v7
       - name: Prepare
@@ -94,7 +94,7 @@ jobs:
       - build-image
     env:
       PUSH_TO_IMAGES: |
-        ghcr.io/gomasy/youtube-multiroom-rs
+        ghcr.io/gomasy/echo-multiroom-rs
     steps:
       - uses: actions/checkout@v7
       - name: Download digests

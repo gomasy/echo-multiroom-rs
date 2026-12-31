@@ -10,7 +10,7 @@ export function Header({ connected, version }: Props) {
   return (
     <div className="header">
       <img src={logoUrl} width="34" height="24" alt="" />
-      <h1>YouTube MultiRoom</h1>
+      <h1>Echo MultiRoom</h1>
       {version && <span className="header-version">{version}</span>}
       <div
         className={`dot${connected ? "" : " disconnected"}`}

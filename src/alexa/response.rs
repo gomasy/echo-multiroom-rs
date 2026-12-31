@@ -121,7 +121,7 @@ pub(super) fn play_response(ctx: &ReqCtx<'_>, next: &NextUp, enqueue_after: Opti
                 "metadata": {
                     "title": track.title,
                     "subtitle": if track.channel.is_empty() {
-                        "YouTube MultiRoom".to_string()
+                        "Echo MultiRoom".to_string()
                     } else {
                         track.channel.clone()
                     }
