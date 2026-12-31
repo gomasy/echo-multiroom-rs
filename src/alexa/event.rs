@@ -38,7 +38,7 @@ pub(super) async fn on_audio_event(ctx: &ReqCtx<'_>, event_type: &str, body: &Va
         "AudioPlayer.PlaybackStarted" => return on_playback_started(ctx, &event).await,
         "AudioPlayer.PlaybackFinished" => {
             ctx.state.clear_playback_failures(&ctx.device_id).await;
-            mark_idle(ctx).await;
+            ctx.state.mark_idle(&ctx.device_id).await;
         }
         "AudioPlayer.PlaybackStopped" => {
             // Also fires for external interruptions (other content starting).
@@ -97,10 +97,11 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
     if let Some(track) = state.get_track(event.track_id).await {
         upd = upd.track(track);
     }
-    state.update_device(device_id, upd).await;
+    // Cleared first, so a late cancel cannot overwrite "playing".
     if satisfies_pending {
         state.clear_pending(device_id).await;
     }
+    state.update_device(device_id, upd).await;
     // Consumed here rather than at ENQUEUE, so a discarded directive loses no
     // track. Pending and auto tokens match no entry.
     state.remove_queue_entry(device_id, event.token).await;
@@ -133,7 +134,7 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
                 event.track_id
             );
             if still_playing.is_none() {
-                mark_idle(ctx).await;
+                ctx.state.mark_idle(&ctx.device_id).await;
             }
             return end_session();
         }
@@ -154,7 +155,7 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
             err
         );
         if still_playing.is_none() {
-            mark_idle(ctx).await;
+            ctx.state.mark_idle(&ctx.device_id).await;
         }
         // No auto-selecting another live stream, which may have ended too. The
         // same-track exclusion keeps a pending command from retrying forever.
@@ -189,16 +190,6 @@ fn playing_token(body: &Value) -> Option<&str> {
     (playback["playerActivity"] == "PLAYING")
         .then(|| playback["token"].as_str())
         .flatten()
-}
-
-/// What a finished track and an ended live stream both leave behind. "stopped"
-/// is kept, for [`on_playback_started`] to stop a track already enqueued.
-async fn mark_idle(ctx: &ReqCtx<'_>) {
-    let mut upd = DeviceUpdate::new().position(0);
-    if !ctx.state.is_stopped(&ctx.device_id).await {
-        upd = upd.status("idle");
-    }
-    ctx.state.update_device(&ctx.device_id, upd).await;
 }
 
 /// A retry directive, or None when it is not warranted or consecutive failures

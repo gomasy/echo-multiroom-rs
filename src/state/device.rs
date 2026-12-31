@@ -169,6 +169,14 @@ impl AppState {
             .await
     }
 
+    /// The finished track is remembered.
+    pub async fn mark_idle(&self, device_id: &str) {
+        if let Some(mut dev) = self.get_device(device_id).await {
+            dev.set_idle(now_f64());
+            self.write_device(&dev).await;
+        }
+    }
+
     pub async fn is_stopped(&self, device_id: &str) -> bool {
         self.get_device(device_id)
             .await
@@ -358,6 +366,19 @@ impl AppState {
         let mut conn = self.redis.clone();
         let result = conn.get::<_, Option<String>>(pending_key(device_id)).await;
         Self::parse_pending(device_id, result)
+    }
+
+    /// Drop the waiting command and show the device as idle. Returns false if
+    /// there was none.
+    pub async fn cancel_pending(&self, device_id: &str) -> bool {
+        if !self.clear_pending(device_id).await {
+            return false;
+        }
+        if let Some(mut dev) = self.get_device(device_id).await {
+            dev.clear_track(now_f64());
+            self.write_device(&dev).await;
+        }
+        true
     }
 
     /// Drop the waiting command. Returns whether there was one.

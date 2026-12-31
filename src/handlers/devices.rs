@@ -156,7 +156,7 @@ pub async fn cancel_pending(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let cancelled = state.clear_pending(&device_id).await;
+    let cancelled = state.cancel_pending(&device_id).await;
     // Broadcast even on a miss: the client's view may be the stale one
     state.broadcast_devices().await;
     if !cancelled {
