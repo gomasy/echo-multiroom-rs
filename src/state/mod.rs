@@ -53,9 +53,10 @@ pub use download::FetchMode;
 pub use library::LIBRARY_EXPORT_VERSION;
 pub(crate) use model::PlaylistJson;
 pub use model::{
-    AudioTrack, CacheReport, DeviceState, DeviceUpdate, LibraryExport, PendingCommand, PlayRequest,
-    PlaylistNameError, ReorderOutcome, ReorderRequest, SeekRequest, SyncRequest, WriteOutcome,
-    auto_token, is_auto_token, new_token, token_start_offset, token_track_id, with_start_offset,
+    AudioTrack, CacheReport, DeviceState, DeviceUpdate, LibraryExport, PendingCommand,
+    PlayAllRequest, PlayRequest, PlaylistNameError, ReorderOutcome, ReorderRequest, SeekRequest,
+    SyncRequest, WriteOutcome, auto_token, is_auto_token, new_token, token_start_offset,
+    token_track_id, with_start_offset,
 };
 pub use relay::{RelaySource, live_source};
 pub use upload::{StagedUpload, UploadInfo};

@@ -449,6 +449,11 @@ pub struct PlayRequest {
 }
 
 #[derive(Deserialize)]
+pub struct PlayAllRequest {
+    pub track_id: String,
+}
+
+#[derive(Deserialize)]
 pub struct SeekRequest {
     pub position_ms: u64,
 }

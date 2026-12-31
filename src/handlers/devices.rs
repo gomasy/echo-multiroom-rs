@@ -4,8 +4,8 @@
 
 use super::{AppError, AppResult, client_locale, device_or_404, track_or_404, written_or_err};
 use crate::state::{
-    AppState, AudioTrack, DeviceState, DeviceUpdate, PlayRequest, SeekRequest, SyncRequest,
-    WriteOutcome,
+    AppState, AudioTrack, DeviceState, DeviceUpdate, PlayAllRequest, PlayRequest, SeekRequest,
+    SyncRequest, WriteOutcome,
 };
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -34,7 +34,7 @@ pub async fn play_on_devices(
 pub async fn play_on_all(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<PlayRequest>,
+    Json(req): Json<PlayAllRequest>,
 ) -> AppResult<Json<Value>> {
     let track = track_or_404(&state, &req.track_id).await?;
     let locale = client_locale(&headers);
