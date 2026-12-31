@@ -21,7 +21,7 @@
 //! - [`remux`] — rebuilding a downloaded file's container before it is served
 //! - [`job`] — the stopping rules shared by the background per-video jobs
 //! - [`ytdlp`] — running yt-dlp and reaping its process group
-//! - [`url`] — recognizing YouTube URLs
+//! - [`url`] — recognizing supported URLs, and the track IDs they map to
 
 use download::ExtractSlot;
 use model::{DownloadProgress, FailureRecord};

@@ -12,6 +12,7 @@ export function TrackRowInfo({ track }: { track: Track }) {
           className="history-thumb"
           src={track.thumbnail}
           alt=""
+          referrerPolicy="no-referrer"
           draggable={false}
           onError={(e) => { (e.target as HTMLImageElement).style.display = "none"; }}
         />

@@ -184,7 +184,7 @@ impl AppState {
         slot: &ExtractSlot,
         cancel: &CancellationToken,
     ) -> Result<AudioTrack, DownloadError> {
-        let url = watch_url(video_id);
+        let url = fetchable_url(video_id)?;
         tracing::info!("Fetching metadata: {}", video_id);
         let meta = fetch_metadata(&url, Some(cancel)).await?;
         let title = AudioTrack::extract_title(video_id, &meta);
@@ -508,9 +508,9 @@ impl AppState {
     ) -> Result<AudioTrack, DownloadError> {
         let video_id = &existing.id;
         tracing::info!("Refreshing metadata: {video_id}");
-        let meta = fetch_metadata(&watch_url(video_id), Some(cancel)).await?;
+        let meta = fetch_metadata(&fetchable_url(video_id)?, Some(cancel)).await?;
 
-        // What YouTube reports is replaced; what describes the local copy
+        // What the site reports is replaced; what describes the local copy
         // (`is_live`, `streamed`) is carried over, since an ended stream
         // reports itself as a normal video.
         let track = AudioTrack {
@@ -577,8 +577,9 @@ impl AppState {
     ) -> Result<(), DownloadError> {
         DownloadError::check(cancel)?;
         let staged_str = staged_path.to_string_lossy().to_string();
-        // Prefer an AAC source so AUDIO_EXT needs a remux rather than a re-encode
-        let format_spec = format!("bestaudio[ext={AUDIO_EXT}]/bestaudio");
+        // Prefer an AAC source so AUDIO_EXT needs a remux rather than a
+        // re-encode. Some sites offer only muxed video, whose audio -x extracts.
+        let format_spec = format!("bestaudio[ext={AUDIO_EXT}]/bestaudio/best");
         // One machine-readable progress line per update
         let progress_template = format!("download:{PROGRESS_PREFIX}%(progress._percent_str)s");
         let mut child = spawn_yt_dlp([
@@ -650,6 +651,10 @@ impl AppState {
     pub async fn clear_download_staging(&self) {
         remove_staging_dir(&self.cache_dir.join(DOWNLOAD_STAGING_DIR)).await;
     }
+}
+
+fn fetchable_url(track_id: &str) -> Result<String, DownloadError> {
+    watch_url(track_id).ok_or_else(|| "Unsupported track ID".into())
 }
 
 /// Discard a staging directory along with whatever yt-dlp left in it.

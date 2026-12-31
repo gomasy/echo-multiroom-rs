@@ -223,7 +223,7 @@ async fn start_extract(
                             "total": info.total,
                         })
                     }),
-                UrlKind::Unknown => Err("Could not recognize YouTube URL".into()),
+                UrlKind::Unknown => Err("Not a video or playlist URL of a supported site".into()),
             };
         let result = match outcome {
             Ok(result) => result,

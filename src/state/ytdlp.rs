@@ -274,6 +274,7 @@ pub(crate) async fn fetch_metadata(
         &[
             "--dump-json",
             "--no-download",
+            "--no-playlist",
             "--ignore-no-formats-error",
             url,
         ],

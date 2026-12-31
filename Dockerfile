@@ -12,10 +12,12 @@ RUN npm run build
 
 # The apk-provided ffmpeg balloons to ~130MB once video codecs are included,
 # so we build a minimal configuration with only the features this app needs.
-# It is used for three purposes:
+# It is used for these purposes:
 #   - Live relay: HLS/HTTPS input -> AAC copy -> ADTS output (handlers.rs)
 #   - Re-encoding non-AAC live streams: opus/vorbis decode -> AAC encode
 #   - yt-dlp m4a extraction/fixup: mov/matroska input, ipod/mp4 output, aac_adtstoasc
+#   - Sites serving MP3: MP3 in, AAC out
+#   - Muxed HLS downloads: h264 parsing, so the stream copy can be written
 FROM alpine:latest AS ffmpeg
 RUN apk add --no-cache build-base pkgconf nasm curl tar openssl-dev zlib-dev
 # renovate: datasource=github-tags depName=FFmpeg/FFmpeg extractVersion=^n(?<version>\d+\.\d+(\.\d+)?)$
@@ -36,12 +38,12 @@ RUN ./configure \
         # udp is not needed on its own, but tls_openssl.c references ff_udp_*
         # for DTLS support, so it must be enabled to link successfully
         --enable-protocol=file,pipe,tcp,udp,tls,http,https,httpproxy,crypto \
-        --enable-demuxer=hls,mpegts,mov,matroska,aac \
-        --enable-decoder=aac,opus,vorbis \
+        --enable-demuxer=hls,mpegts,mov,matroska,aac,mp3 \
+        --enable-decoder=aac,opus,vorbis,mp3,mp3float \
         --enable-encoder=aac \
-        --enable-parser=aac,opus,vorbis \
+        --enable-parser=aac,opus,vorbis,mpegaudio,h264 \
         --enable-muxer=adts,ipod,mp4 \
-        --enable-bsf=aac_adtstoasc \
+        --enable-bsf=aac_adtstoasc,extract_extradata \
         --enable-filter=aresample,aformat,anull,abuffer,abuffersink \
     && make -j"$(nproc)" \
     && make install
@@ -74,6 +76,8 @@ ARG YT_DLP_VERSION=2026.12.12
 RUN apk add --no-cache ca-certificates python3 libssl3 zlib \
     && apk add --no-cache --virtual .build pipx \
     && pipx install yt-dlp==${YT_DLP_VERSION} \
+    # Decrypts AES-128 HLS (Niconico); yt-dlp's own fallback is extremely slow
+    && pipx inject yt-dlp pycryptodomex \
     && apk del .build
 COPY --from=deno /bin/deno /usr/local/bin/
 ENV PATH="/root/.local/bin:${PATH}"

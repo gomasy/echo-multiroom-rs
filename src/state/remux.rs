@@ -22,7 +22,7 @@ const DURATION_TOLERANCE_SECS: f64 = 5.0;
 
 /// How much of the video ffmpeg has to be able to read before the download
 /// counts as whole. A fraction, not a margin in seconds, because one of the two
-/// lengths comes from YouTube rather than the file: only a gross disagreement
+/// lengths comes from the site rather than the file: only a gross disagreement
 /// is meaningful.
 const MIN_READABLE_FRACTION: f64 = 0.9;
 
@@ -30,7 +30,7 @@ const MIN_READABLE_FRACTION: f64 = 0.9;
 ///
 /// Best effort: a file that cannot be rewritten, or that comes back holding
 /// less audio than it went in with, is left exactly as it was downloaded.
-/// `reported_secs` is YouTube's duration for the video; zero means unknown.
+/// `reported_secs` is the site's duration for the video; zero means unknown.
 pub(crate) async fn rebuild_container(path: &Path, reported_secs: u64, cancel: &CancellationToken) {
     let Some(rebuilt) = rebuilt_path(path) else {
         tracing::warn!("Skipping container rebuild: bad path {}", path.display());
@@ -56,8 +56,8 @@ async fn rebuild_into_place(
     };
     if !download_is_whole(readable, reported_secs) {
         tracing::warn!(
-            "Skipping container rebuild: only {readable:.0}s of the {reported_secs}s YouTube \
-             reports is readable: {}",
+            "Skipping container rebuild: only {readable:.0}s of the {reported_secs}s the \
+             site reports is readable: {}",
             path.display()
         );
         return false;
@@ -97,7 +97,7 @@ async fn rebuild_into_place(
 
 /// Whether the audio ffmpeg can read out of the download accounts for the whole
 /// video. When it does not, ffmpeg is stopping short of the end of the file and
-/// a rebuild would keep only the part it read. Zero means YouTube gave no
+/// a rebuild would keep only the part it read. Zero means the site gave no
 /// duration to check against.
 fn download_is_whole(readable: f64, reported_secs: u64) -> bool {
     reported_secs == 0 || readable >= reported_secs as f64 * MIN_READABLE_FRACTION
@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn a_download_ffmpeg_reads_short_of_is_left_alone() {
         // Encoder priming and a trailing partial frame are not a short read,
-        // and neither is a duration YouTube rounds off
+        // and neither is a duration the site rounds off
         assert!(download_is_whole(600.02, 600));
         assert!(download_is_whole(599.8, 600));
         assert!(download_is_whole(588.0, 600));

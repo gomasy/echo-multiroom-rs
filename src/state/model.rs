@@ -19,7 +19,7 @@ pub fn new_token(track_id: &str) -> String {
 }
 
 /// Extract the track ID portion from a token / queue entry.
-/// YouTube IDs never contain '#'.
+/// Track IDs never contain '#'.
 pub fn token_track_id(token: &str) -> &str {
     token.split('#').next().unwrap_or(token)
 }
@@ -129,6 +129,15 @@ impl AudioTrack {
             .to_string()
     }
 
+    /// Some sites report plain HTTP, which a page served over HTTPS may not load.
+    fn extract_thumbnail(meta: &Value) -> String {
+        let url = meta["thumbnail"].as_str().unwrap_or("");
+        match url.strip_prefix("http://") {
+            Some(rest) => format!("https://{rest}"),
+            None => url.to_string(),
+        }
+    }
+
     /// The video length in seconds from yt-dlp metadata. Integer and float
     /// forms are both accepted (flat playlist entries carry a float); anything
     /// unusable reads as zero.
@@ -168,7 +177,7 @@ impl AudioTrack {
         Self {
             id: id.to_string(),
             title: Self::extract_title(id, meta),
-            thumbnail: meta["thumbnail"].as_str().unwrap_or("").to_string(),
+            thumbnail: Self::extract_thumbnail(meta),
             duration: Self::extract_duration(meta),
             channel: Self::extract_channel(meta),
             is_live: Self::extract_is_live(meta),
@@ -235,7 +244,7 @@ pub struct PlaylistImportInfo {
 /// of it (see [`super::cache`]).
 #[derive(Serialize)]
 pub struct CacheReport {
-    /// Bytes held by every `{video_id}.m4a` in the cache, orphans included.
+    /// Bytes held by every `{track_id}.m4a` in the cache, orphans included.
     pub total_bytes: u64,
     pub file_count: usize,
     /// Cache files no registered track claims, largest first.
@@ -247,7 +256,7 @@ pub struct CacheReport {
 /// A cache file nothing in the library refers to.
 #[derive(Serialize)]
 pub struct OrphanFile {
-    /// The video ID its name spells.
+    /// The track ID its name spells.
     pub id: String,
     pub bytes: u64,
 }

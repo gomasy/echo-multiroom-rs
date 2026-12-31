@@ -21,6 +21,8 @@ use tokio_util::io::ReaderStream;
 /// ReaderStream's 4 KiB default makes far too many of.
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
+const RELAY_REQUEST_BYTES: &str = "1048576";
+
 /// GET /api/audio/:id/stream
 ///
 /// Streams the file with Range support (no full in-memory read). Echo devices
@@ -170,6 +172,13 @@ fn relay_as_adts(
     }
     if !source.headers.is_empty() {
         cmd.arg("-headers").arg(&source.headers);
+    }
+    if source.bounded_ranges {
+        cmd.args(["-initial_request_size", RELAY_REQUEST_BYTES])
+            .args(["-request_size", RELAY_REQUEST_BYTES]);
+    }
+    if !source.cookies.is_empty() {
+        cmd.arg("-cookies").arg(&source.cookies);
     }
     // ADTS carries only AAC, so anything else (Opus, or the "unknown" common in
     // muxed HLS) is transcoded.

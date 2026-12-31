@@ -12,7 +12,7 @@ use std::path::PathBuf;
 /// publishes its file moments before it registers the track.
 const ORPHAN_MIN_AGE_SECS: f64 = 600.0;
 
-/// One `{video_id}.m4a` in the cache directory.
+/// One `{track_id}.m4a` in the cache directory.
 struct CacheFile {
     id: String,
     bytes: u64,

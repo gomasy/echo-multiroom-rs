@@ -16,22 +16,40 @@ interface Props {
 const SCHEME_RE = /^[a-z][a-z\d+.-]*:\/\//i;
 /**
  * Only decides the button label and paste auto-submit. The authoritative check
- * is parse_youtube_url() in src/state/url.rs — keep the host list in sync with it.
+ * is classify_url() in src/state/url.rs — keep the host list in sync with it.
  */
-const YOUTUBE_HOSTS = new Set([
+const SUPPORTED_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",
   "m.youtube.com",
   "music.youtube.com",
   "youtu.be",
+  "nicovideo.jp",
+  "www.nicovideo.jp",
+  "sp.nicovideo.jp",
+  "embed.nicovideo.jp",
+  "nico.ms",
+  "twitch.tv",
+  "www.twitch.tv",
+  "m.twitch.tv",
+  "clips.twitch.tv",
+  "soundcloud.com",
+  "www.soundcloud.com",
+  "m.soundcloud.com",
+  "bilibili.com",
+  "www.bilibili.com",
+  "m.bilibili.com",
+  "dailymotion.com",
+  "www.dailymotion.com",
+  "dai.ly",
 ]);
 
-function isYoutubeUrl(value: string): boolean {
+function isSupportedUrl(value: string): boolean {
   try {
     const url = new URL(SCHEME_RE.test(value) ? value : `https://${value}`);
     return (
       (url.protocol === "https:" || url.protocol === "http:") &&
-      YOUTUBE_HOSTS.has(url.hostname.toLowerCase())
+      SUPPORTED_HOSTS.has(url.hostname.toLowerCase())
     );
   } catch {
     return false;
@@ -46,7 +64,7 @@ export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
   const pastedRef = useRef(false);
   const searchRef = useRef<AbortController>(null);
 
-  const isUrl = isYoutubeUrl(value);
+  const isUrl = isSupportedUrl(value);
 
   /** Drop any in-flight search so a late response cannot overwrite newer results. */
   function cancelSearch() {
@@ -61,7 +79,7 @@ export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
       showToast(t("url.empty"));
       return;
     }
-    if (isYoutubeUrl(trimmed)) {
+    if (isSupportedUrl(trimmed)) {
       // The server displays the request in the list below, so the box is
       // freed at once.
       if (!onExtract(trimmed, stream)) return;
@@ -71,7 +89,7 @@ export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
       return;
     }
     if (/^https?:\/\//i.test(trimmed)) {
-      showToast(t("url.notYoutube"));
+      showToast(t("url.unsupported"));
       return;
     }
     void search(trimmed);
@@ -99,7 +117,7 @@ export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
     setValue(next);
     if (pastedRef.current) {
       pastedRef.current = false;
-      if (isYoutubeUrl(next.trim())) submit(next);
+      if (isSupportedUrl(next.trim())) submit(next);
     }
   }
 

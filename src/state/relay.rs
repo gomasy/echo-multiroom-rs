@@ -13,14 +13,15 @@ use tokio::sync::Mutex;
 const RESOLVE_TIMEOUT_SECS: u64 = 15;
 /// Stop handing out a URL this long before its `expire`.
 const EXPIRY_MARGIN_SECS: u64 = 30 * 60;
-/// Lifetime of a URL that names no expiry.
-const FALLBACK_LIFETIME_SECS: u64 = 60 * 60;
+/// Lifetime of a URL that names no expiry. Short, since some sites sign theirs
+/// in a form not read here.
+const FALLBACK_LIFETIME_SECS: u64 = 5 * 60;
 const MAX_LIFETIME_SECS: u64 = 5 * 60 * 60;
 /// No fresh URL can outlive more than this, so a kept one is never asked to.
 const MAX_NEEDED_SECS: u64 = MAX_LIFETIME_SECS - 10 * 60;
 /// AAC first, so the relay copies rather than transcodes. Never a merge, so
-/// `url` names exactly one stream.
-const STREAMED_FORMAT: &str = "bestaudio[acodec^=mp4a]/bestaudio";
+/// `url` names exactly one stream; `best` is for sites with only muxed video.
+const STREAMED_FORMAT: &str = "bestaudio[acodec^=mp4a]/bestaudio/best";
 /// Live streams often lack an audio-only HLS format; the fallback is the
 /// lowest-bitrate muxed one.
 const LIVE_FORMAT: &str = "bestaudio[protocol^=m3u8]/worst[protocol^=m3u8]/bestaudio/worst";
@@ -31,7 +32,13 @@ pub struct RelaySource {
     /// Headers yt-dlp requires with `url`, as one CRLF-joined string for
     /// ffmpeg's `-headers`.
     pub headers: String,
+    /// Cookies the CDN requires, for ffmpeg's `-cookies`, which sends each only
+    /// to its domain.
+    pub cookies: String,
     pub acodec: String,
+    /// Fetch in bounded ranges: one of Bilibili's CDNs answers 403 to
+    /// open-ended ones.
+    pub bounded_ranges: bool,
 }
 
 pub(super) struct CachedSource {
@@ -103,23 +110,26 @@ pub async fn live_source(video_id: &str) -> Result<RelaySource, String> {
 }
 
 async fn resolve_source(video_id: &str, format: &str) -> Result<RelaySource, String> {
+    let url = watch_url(video_id).ok_or("Track cannot be streamed")?;
     let stdout = run_yt_dlp(
         &[
             "-f",
             format,
             "--print",
-            "%(.{url,acodec,http_headers})j",
+            "%(.{url,acodec,http_headers,cookies})j",
             "--no-playlist",
-            &watch_url(video_id),
+            &url,
         ],
         Duration::from_secs(RESOLVE_TIMEOUT_SECS),
     )
     .await
     .map_err(|e| format!("Failed to resolve stream URL: {e}"))?;
-    parse_source(&String::from_utf8_lossy(&stdout))
+    let mut source = parse_source(&String::from_utf8_lossy(&stdout))?;
+    source.bounded_ranges = video_id.starts_with("bilibili.");
+    Ok(source)
 }
 
-/// Read yt-dlp's printed `{url, acodec, http_headers}` object.
+/// Read yt-dlp's printed `{url, acodec, http_headers, cookies}` object.
 fn parse_source(stdout: &str) -> Result<RelaySource, String> {
     let line = stdout
         .lines()
@@ -146,15 +156,45 @@ fn parse_source(stdout: &str) -> Result<RelaySource, String> {
     Ok(RelaySource {
         url,
         headers,
+        cookies: ffmpeg_cookies(v["cookies"].as_str().unwrap_or("")),
         acodec,
+        bounded_ranges: false,
     })
 }
 
-/// Until EXPIRY_MARGIN before the URL's `expire=<unix secs>`, bounded either way.
+/// Split yt-dlp's cookie string (cookies and attributes all joined by `; `) into
+/// the one-per-line form ffmpeg reads. A cookie naming no domain is dropped
+/// rather than sent everywhere.
+fn ffmpeg_cookies(joined: &str) -> String {
+    let mut cookies: Vec<(String, bool)> = Vec::new();
+    for part in joined.split(';').map(str::trim) {
+        let key = part.split('=').next().unwrap_or("").to_ascii_lowercase();
+        match key.as_str() {
+            "" | "expires" | "secure" | "version" | "max-age" | "httponly" | "port"
+            | "samesite" => {}
+            "domain" | "path" => {
+                if let Some((cookie, has_domain)) = cookies.last_mut() {
+                    cookie.push_str("; ");
+                    cookie.push_str(part);
+                    *has_domain |= key == "domain";
+                }
+            }
+            _ => cookies.push((part.to_string(), false)),
+        }
+    }
+    cookies
+        .into_iter()
+        .filter(|(cookie, has_domain)| *has_domain && !cookie.contains(['\r', '\n']))
+        .map(|(cookie, _)| cookie + "\r\n")
+        .collect()
+}
+
+/// Until EXPIRY_MARGIN before the expiry the URL names in Unix seconds
+/// (`expire` on YouTube, `deadline` on Bilibili), bounded either way.
 fn source_lifetime(url: &str, now: u64) -> Duration {
     let expire = url::Url::parse(url).ok().and_then(|u| {
         u.query_pairs()
-            .find(|(k, _)| k == "expire")
+            .find(|(k, _)| k == "expire" || k == "deadline")
             .and_then(|(_, v)| v.parse::<u64>().ok())
     });
     let secs = match expire {
@@ -184,6 +224,18 @@ mod tests {
         // A value that would smuggle a header of its own is dropped, as is one
         // that is not a string
         assert_eq!(source.headers, "User-Agent: UA\r\n");
+    }
+
+    #[test]
+    fn cookies_are_split_one_per_line_and_keep_their_domain() {
+        assert_eq!(
+            ffmpeg_cookies(
+                "sid=1.2; Domain=.nicovideo.jp; Path=/; Expires=2114069080; \
+                 bid=a=b; Domain=.nicovideo.jp; Path=/; Secure; Expires=1; stray=x; Path=/"
+            ),
+            "sid=1.2; Domain=.nicovideo.jp; Path=/\r\nbid=a=b; Domain=.nicovideo.jp; Path=/\r\n"
+        );
+        assert_eq!(ffmpeg_cookies(""), "");
     }
 
     #[test]

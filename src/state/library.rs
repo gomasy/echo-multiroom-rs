@@ -6,7 +6,7 @@
 //! ids naming videos that are not here stay in the order as placeholders.
 
 use super::model::{ImportOutcome, LibraryExport, PlaylistExport, WriteOutcome};
-use super::url::is_video_id;
+use super::url::is_track_id;
 use super::{AppState, now_f64};
 use std::collections::{HashMap, HashSet};
 
@@ -53,7 +53,7 @@ impl AppState {
             .tracks
             .iter()
             .map(|t| t.id.clone())
-            .filter(|id| is_video_id(id))
+            .filter(|id| is_track_id(id))
             .collect();
         let restored = self.restore_order(&order).await;
 
@@ -113,7 +113,7 @@ impl AppState {
             let track_ids: Vec<&str> = entry
                 .track_ids
                 .iter()
-                .filter(|id| is_video_id(id))
+                .filter(|id| is_track_id(id))
                 .map(String::as_str)
                 .collect();
             let (added, outcome) = self.add_playlist_tracks(&local_id, &track_ids).await;

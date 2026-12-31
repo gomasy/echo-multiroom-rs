@@ -1,6 +1,6 @@
 # Echo MultiRoom
 
-A Spotify Connect-style system for simultaneously playing YouTube audio on multiple Amazon Echo Dot devices.
+A Spotify Connect-style system for simultaneously playing audio from YouTube and other video sites on multiple Amazon Echo Dot devices.
 Built with axum + tokio (backend) and React + TypeScript (frontend).
 
 ## Project Structure
@@ -42,7 +42,7 @@ echo-multiroom-rs/
 │   │   ├── relay.rs            # Resolving & keeping a streamed track's CDN URL
 │   │   ├── job.rs              # Stopping rules for background per-video jobs
 │   │   ├── ytdlp.rs            # yt-dlp invocation & process group reaping
-│   │   └── url.rs              # YouTube URL / video ID validation
+│   │   └── url.rs              # Supported sites: URL recognition & track IDs
 │   └── handlers/           # HTTP / WebSocket handlers, mirroring the split above
 │       ├── mod.rs              # Error type, shared 404 lookups, response locale
 │       ├── audio.rs            # Audio streaming, live & streamed relays, signed stream URLs
@@ -219,7 +219,7 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 ## Usage
 
 1. Open `http://localhost:8888`
-2. Paste a YouTube URL (auto-extracted on paste), or type keywords and press 検索 to search and pick a result. A playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
+2. Paste a video URL (auto-extracted on paste; see [Supported Sites](#supported-sites)), or type keywords and press 検索 to search YouTube and pick a result. A YouTube playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
 3. Say **「アレクサ、マルチルーム プレーヤーを開いて」** to each Echo
 4. Select devices in the Web UI and click play, then say the phrase again on each Echo to start playback
 5. Optionally pick a playback mode (off / loop / repeat one / shuffle) to auto-play the next track, and narrow the scope to a playlist with 再生範囲
@@ -263,6 +263,21 @@ The play-next queue is a per-device Redis list of unique entries (`{track_id}#{m
 
 If the track metadata hash is lost (Redis wiped, say), the next `GET /api/tracks` rebuilds it in the background from the m4a filenames in `audio_cache/`, re-fetching metadata via yt-dlp; file mtime becomes the registration time to preserve ordering, and a `tracks_update` is broadcast when done. The custom order itself cannot be recovered — those tracks fall back to newest-first.
 
+### Supported Sites
+
+| Site | What can be added | Track ID |
+|---|---|---|
+| YouTube | Videos, live streams, playlists, search | `dQw4w9WgXcQ` |
+| Niconico | Videos | `nico.sm9` |
+| Twitch | VODs, clips, live channels | `twitch.<id>`, `twitchclip.<slug>`, `twitchlive.<channel>` |
+| SoundCloud | Tracks (not sets) | `soundcloud.<user>.<track>` |
+| Bilibili | Videos, each part of a multi-part one | `bilibili.<BV id>[.<part>]` |
+| Dailymotion | Videos | `dailymotion.<id>` |
+
+Search, playlist import and playlist sync are YouTube only. Short links that redirect (`b23.tv`, `on.soundcloud.com`) are not resolved; paste the full URL. Streaming from Bilibili needs an ffmpeg whose HTTP client has `-request_size` (the container image does). Videos that need an account, or that are blocked in the server's region, fail as they would in yt-dlp. Vimeo and Bandcamp are left out because yt-dlp currently cannot fetch them without a login or past their bot check.
+
+Only listed hosts are accepted, and what was typed never reaches yt-dlp: a URL is reduced to a track ID, and the URL to fetch is rebuilt from that (`watch_url` in `src/state/url.rs`). The ID is also the cache file name, which is what lets a library be rebuilt from `audio_cache/`. To add a site, extend `extract_site_id` and `watch_url` there and `SUPPORTED_HOSTS` in `UrlInput.tsx`.
+
 ### Download Progress
 
 Progress is tracked server-side and broadcast to all WebSocket clients as `downloads_update`, so every connected browser — including tabs opened after a download started — sees the same thing. The stages are `metadata`, `downloading` (with a percentage), `processing` (yt-dlp post-processing, then the container rebuild), and on failure `error` (shown for 60 seconds).
@@ -275,7 +290,7 @@ Still in staging, the container is rebuilt with `ffmpeg -c copy` plus `+faststar
 
 ### Metadata Refresh
 
-Tracks registered while YouTube was unreachable keep whatever little was known at the time (the video ID as the title, no thumbnail, no duration), and a retitled video or renamed channel leaves the stored copy stale. Selecting tracks and pressing 「メタデータ更新」 posts them to `/api/tracks/refresh-metadata`, which re-fetches each with yt-dlp.
+Tracks registered while their site was unreachable keep whatever little was known at the time (the video ID as the title, no thumbnail, no duration), and a retitled video or renamed channel leaves the stored copy stale. Selecting tracks and pressing 「メタデータ更新」 posts them to `/api/tracks/refresh-metadata`, which re-fetches each with yt-dlp.
 
 Each track costs its own yt-dlp run, so the request only starts the job and reports how many tracks it will visit; results arrive as `tracks_update` frames, one per refreshed track. Progress goes through the same `downloads_update` channel as a download, which also means 「すべて停止」 cancels a refresh in flight.
 
@@ -303,13 +318,13 @@ Caveats:
 
 A regular video can also be added without downloading it: tick 「ストリーミング（ダウンロードしない）」 below the URL box (the choice is remembered per browser) and every video, search result or playlist added while it is on is registered with metadata only and a `streamed` flag. Nothing is written to `audio_cache/`, so adding is instant and takes no disk space; the library marks such rows with a **STREAM** badge.
 
-At playback time, `GET /api/audio/{id}/relay` resolves the audio-only CDN URL via yt-dlp (AAC preferred) and relays it through ffmpeg as ADTS AAC, as a live stream is. Resolving takes a few seconds, so the URL is kept in memory until 30 minutes before the `expire` it carries (at most 5 h), and dropped early if ffmpeg reports an error, so the retry after a `PlaybackFailed` resolves afresh.
+At playback time, `GET /api/audio/{id}/relay` resolves the CDN URL via yt-dlp (audio-only and AAC preferred) and relays it through ffmpeg as ADTS AAC, as a live stream is. Resolving takes a few seconds, so the URL is kept in memory until 30 minutes before the expiry it carries (at most 5 h, or 5 minutes when it names none), and dropped early if ffmpeg reports an error, so the retry after a `PlaybackFailed` resolves afresh.
 
 The relay cannot be seeked by the Echo, so seeking happens on the server: `?start=<ms>` is applied as an ffmpeg input seek, which reads the container index and fetches from that point rather than everything before it. A play directive for a streamed track puts the start position in the URL, tells the Echo to play from `offsetInMilliseconds: 0`, and appends `#from<ms>` to the AudioPlayer token; every position an event reports is put back on the track's timeline by adding that start. Web UI seek, device sync, resume after a pause and retry-from-position therefore all work as they do for a cached track. The browser preview seeks the same way, by reopening the relay from the new position.
 
 Caveats:
 
-- Every playback depends on YouTube being reachable, and a seek takes a few seconds to start
+- Every playback depends on the source site being reachable, and a seek takes a few seconds to start
 - Streamed tracks are not recoverable by the `audio_cache/` scan — if Redis is wiped, re-add them. A library export records the flag, and an import with audio fetching re-registers them as streamed
 - Adding a streamed video again with streaming off downloads it and turns it into a cached track; adding an already downloaded video with streaming on keeps the download
 

@@ -1,5 +1,5 @@
 alexa_connected: "Connected to Echo MultiRoom. You can control playback from the web interface."
-alexa_help: "Paste a YouTube URL in the web interface and press the play button. For a track already in the library you can also just name it: \"Alexa, ask multi room player to play <title>\"."
+alexa_help: "Paste a video URL in the web interface and press the play button. For a track already in the library you can also just name it: \"Alexa, ask multi room player to play <title>\"."
 alexa_mode_failed: "Sorry, I couldn't change the playback mode."
 alexa_mode_loop: "Loop is on."
 alexa_mode_off: "Continuous play is off."

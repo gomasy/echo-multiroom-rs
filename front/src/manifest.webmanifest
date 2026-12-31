@@ -1,7 +1,7 @@
 {
   "name": "Echo MultiRoom",
   "short_name": "MultiRoom",
-  "description": "Play YouTube audio on multiple Amazon Echo devices",
+  "description": "Play audio from YouTube and other sites on multiple Amazon Echo devices",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -4,7 +4,7 @@
 use super::download::ExtractSlot;
 use super::matching::{EXACT, best_scored, fold, match_score};
 use super::model::{AudioTrack, ReorderOutcome};
-use super::url::{is_video_id, watch_url};
+use super::url::{is_track_id, watch_url};
 use super::ytdlp::fetch_metadata;
 use super::{
     AUDIO_EXT, AppState, PendingCommand, REDIS_KEY_TRACKS, REDIS_KEY_TRACKS_ORDER,
@@ -442,12 +442,12 @@ impl AppState {
     /// Re-fetch metadata only via yt-dlp. If the video is deleted or unavailable,
     /// the file can still be played, so return minimal info with the ID as title.
     async fn refetch_track_metadata(&self, video_id: &str, path: &Path) -> AudioTrack {
-        let meta = match fetch_metadata(&watch_url(video_id), None).await {
-            Ok(meta) => meta,
-            Err(e) => {
+        let meta = match watch_url(video_id) {
+            Some(url) => fetch_metadata(&url, None).await.unwrap_or_else(|e| {
                 tracing::warn!("Metadata refetch failed for {video_id}: {e}");
                 Value::Null
-            }
+            }),
+            None => Value::Null,
         };
 
         // Use the original file's mtime as created_at to preserve registration order
@@ -687,7 +687,7 @@ fn track_score(track: &AudioTrack, folded_query: &str) -> Option<u32> {
 /// Added to every title score, putting it out of reach of any channel score.
 const TITLE_TIER: u32 = 1000;
 
-/// List {video_id}.m4a files in audio_cache as (video_id, path) pairs.
+/// List {track_id}.m4a files in audio_cache as (track_id, path) pairs.
 pub(super) fn cached_video_ids(cache_dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
         return Vec::new();
@@ -700,7 +700,7 @@ pub(super) fn cached_video_ids(cache_dir: &Path) -> Vec<(String, PathBuf)> {
                 return None;
             }
             let stem = path.file_stem()?.to_str()?;
-            if !is_video_id(stem) {
+            if !is_track_id(stem) {
                 return None;
             }
             Some((stem.to_string(), path))

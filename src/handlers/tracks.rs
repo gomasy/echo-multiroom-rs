@@ -90,8 +90,8 @@ pub async fn bulk_delete_tracks(
 
 /// POST /api/tracks/refresh-metadata
 ///
-/// Re-fetches metadata from YouTube for the given tracks in a background job;
-/// the response says how many tracks it will visit.
+/// Re-fetches metadata from their sites for the given tracks in a background
+/// job; the response says how many tracks it will visit.
 pub async fn refresh_tracks_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

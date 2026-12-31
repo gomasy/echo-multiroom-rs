@@ -16,7 +16,7 @@ export function NowPlaying({ track, onUnauthorized, showToast }: Props) {
     <div className={`now-playing${track ? "" : " empty"}`}>
       <div className="track-row">
         {track?.thumbnail ? (
-          <img className="track-thumb" src={track.thumbnail} alt="" />
+          <img className="track-thumb" src={track.thumbnail} alt="" referrerPolicy="no-referrer" />
         ) : (
           <div className="track-thumb-placeholder">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
