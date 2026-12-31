@@ -143,6 +143,7 @@ A multi-arch (amd64/arm64) image is built by GitHub Actions and published to GHC
 
 ```bash
 docker run -d -p 8888:8888 \
+  -v echo-multiroom-cache:/app/audio_cache \
   -e REDIS_URL=redis://<redis-host>/ \
   -e API_TOKEN=your-secret-token \
   ghcr.io/gomasy/echo-multiroom-rs
@@ -152,7 +153,7 @@ To build locally: `docker build -t echo-multiroom .`
 
 ### GitHub Releases
 
-Pre-built x86_64 and aarch64 Linux binaries (with `front/dist/` bundled) are published on version tags. `yt-dlp`, `ffmpeg` and Redis are still needed on the host.
+Pre-built x86_64 and aarch64 Linux binaries (with `front/dist/` and `front/locales/` bundled) are published on version tags. `yt-dlp`, `ffmpeg` and Redis are still needed on the host.
 
 ```bash
 tar xzf echo-multiroom-aarch64-unknown-linux-gnu.tar.gz
@@ -167,7 +168,7 @@ cargo build --release --target aarch64-unknown-linux-gnu
 scp target/aarch64-unknown-linux-gnu/release/echo-multiroom pi@raspberrypi:~/
 ```
 
-The binary, `front/dist/`, `yt-dlp` and `ffmpeg` are needed on the Pi.
+The binary, `front/dist/`, `front/locales/`, `yt-dlp` and `ffmpeg` are needed on the Pi.
 
 ### systemd Service
 

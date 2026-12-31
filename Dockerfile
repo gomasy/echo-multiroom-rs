@@ -75,11 +75,17 @@ FROM alpine:latest
 ARG YT_DLP_VERSION=2026.12.12
 RUN apk add --no-cache ca-certificates python3 libssl3 zlib \
     && apk add --no-cache --virtual .build pipx \
-    && pipx install yt-dlp==${YT_DLP_VERSION} \
-    # Decrypts AES-128 HLS (Niconico); yt-dlp's own fallback is extremely slow
-    && pipx inject yt-dlp pycryptodomex \
+    # The default extra brings the YouTube challenge solver deno runs, and the
+    # library that decrypts AES-128 HLS (Niconico) at a usable speed
+    && pipx install "yt-dlp[default]==${YT_DLP_VERSION}" \
     && apk del .build
+# deno is a glibc binary, so its loader and libraries come along
 COPY --from=deno /bin/deno /usr/local/bin/
+COPY --from=deno /usr/local/lib/glibc/ /usr/local/lib/glibc/
+RUN mkdir -p /lib64 \
+    && ln -s /usr/local/lib/glibc/ld-linux-* /lib64/ \
+    && ln -s /usr/local/lib/glibc/ld-linux-* /lib/ \
+    && deno --version
 ENV PATH="/root/.local/bin:${PATH}"
 WORKDIR /app
 COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/

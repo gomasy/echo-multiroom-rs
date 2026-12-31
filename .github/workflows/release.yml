@@ -43,7 +43,7 @@ jobs:
         run: |
           mkdir -p pkg/echo-multiroom/front
           cp target/release/echo-multiroom pkg/echo-multiroom/
-          cp -r front/dist pkg/echo-multiroom/front/dist
+          cp -r front/dist front/locales pkg/echo-multiroom/front/
           tar -C pkg -czf "echo-multiroom-${{ matrix.target }}.tar.gz" echo-multiroom
       - name: Upload artifact
         uses: actions/upload-artifact@v7
