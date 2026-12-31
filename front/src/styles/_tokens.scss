@@ -8,11 +8,12 @@ $surface-3: #2e2e2e;
 $border:    #333333;
 $text:      #e8e8e8;
 $text-dim:  #888888;
-$accent:    #ff4040;
-$accent-2:  #ff6b6b;
+$accent:    #0d9488;
+$accent-2:  #12a594;
 $green:     #1ed760;
 $yellow:    #f5c542;
 $red:       #e53935;
+$blue:      #4a9eff;
 
 $radius:    10px;
 $radius-sm: 6px;
@@ -35,6 +36,7 @@ $bp-lg: 1200px;
   --green:     #{$green};
   --yellow:    #{$yellow};
   --red:       #{$red};
+  --blue:      #{$blue};
   --radius:    #{$radius};
   --radius-sm: #{$radius-sm};
 

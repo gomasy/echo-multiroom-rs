@@ -56,15 +56,15 @@ body {
 
 .live-badge {
   @include badge;
-  background: var(--accent);
+  background: var(--red);
   color: #fff;
 }
 
 // Upcoming stream: outlined, since it is not live yet.
 .upcoming-badge {
   @include badge;
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  border: 1px solid var(--red);
+  color: var(--red);
   padding: 0 4px;
 }
 
