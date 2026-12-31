@@ -9,8 +9,9 @@ import {
   seekDevice as apiSeekDevice,
   syncDevices,
 } from "../api";
-import { reportErrors, showApiError, withBusy } from "../errors";
+import { reportErrors, withBusy } from "../errors";
 import { t } from "../i18n";
+import { toggled } from "../sets";
 import { ScrollingText } from "./ScrollingText";
 import { SeekBar } from "./SeekBar";
 import { CloseIcon, TrashIcon } from "./icons";
@@ -48,12 +49,7 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
   }, [devices]);
 
   function toggleDevice(deviceId: string) {
-    setSelectedDevices((prev) => {
-      const next = new Set(prev);
-      if (next.has(deviceId)) next.delete(deviceId);
-      else next.add(deviceId);
-      return next;
-    });
+    setSelectedDevices((prev) => toggled(prev, deviceId));
   }
 
   function selectAll() {
@@ -119,10 +115,6 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
 
   const playOnSelected = () => sendToSelected(playTracks, setPlaying, t("devices.playQueued"));
   const queueOnSelected = () => sendToSelected(queueNext, setQueueing, t("devices.queuedNext"));
-
-  function catchToast(action: Promise<unknown>) {
-    action.catch((e: unknown) => showApiError(showToast, e));
-  }
 
   const canPlay = !!currentTrack && selectedDevices.size > 0;
 
@@ -195,7 +187,7 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
                         <span>{t("devices.upNext")} ({dev.queue.length})</span>
                         <button
                           className="text-btn text-btn-danger"
-                          onClick={() => catchToast(clearQueue(dev.device_id, onUnauthorized))}
+                          onClick={() => reportErrors(showToast, () => clearQueue(dev.device_id, onUnauthorized))}
                         >
                           {t("devices.clearQueue")}
                         </button>
@@ -208,7 +200,8 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
                             className="delete-btn"
                             title={t("devices.removeFromQueue")}
                             onClick={() =>
-                              catchToast(removeQueueItem(dev.device_id, qt.entry, onUnauthorized))
+                              reportErrors(showToast, () =>
+                                removeQueueItem(dev.device_id, qt.entry, onUnauthorized))
                             }
                           >
                             <CloseIcon size={12} />

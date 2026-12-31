@@ -73,15 +73,10 @@ export function App() {
     };
   }, [showToast]);
 
-  const handleExtractResult = useCallback((track: Track) => {
+  function handleTrackAdded(track: Track, messageKey: string) {
     setCurrentTrack(track);
-    showToast(`${t("common.trackFetched")}: ${track.title}`);
-  }, [showToast]);
-
-  const handleUploaded = useCallback((track: Track) => {
-    setCurrentTrack(track);
-    showToast(`${t("upload.done")}: ${track.title}`);
-  }, [showToast]);
+    showToast(`${t(messageKey)}: ${track.title}`);
+  }
 
   const handleExtractError = useCallback((error: string) => {
     showToast(`${t("common.error")}: ${error}`);
@@ -115,7 +110,7 @@ export function App() {
     onDeviceUpdate: setDevices,
     onTracksUpdate: refreshTracks,
     onPlaybackMode: setPlaybackMode,
-    onExtractResult: handleExtractResult,
+    onExtractResult: (track) => handleTrackAdded(track, "common.trackFetched"),
     onExtractError: handleExtractError,
     onDownloadsUpdate: setDownloads,
     onPlaylistsUpdate: setPlaylists,
@@ -167,7 +162,7 @@ export function App() {
         <UrlInput
           onUnauthorized={onUnauthorized}
           onExtract={(url, stream) => send({ type: "extract_audio", url, stream })}
-          onUploaded={handleUploaded}
+          onUploaded={(track) => handleTrackAdded(track, "upload.done")}
           showToast={showToast}
         />
         <DownloadList

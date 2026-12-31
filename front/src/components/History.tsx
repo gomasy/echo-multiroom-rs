@@ -20,6 +20,7 @@ import { reportErrors, showApiError, withBusy } from "../errors";
 import { usePlaylistTabReorder, useTrackReorder } from "../hooks";
 import { t, tFmt } from "../i18n";
 import { loadStreamMode } from "../prefs";
+import { toggled } from "../sets";
 import { TrackRowInfo } from "./TrackRowInfo";
 import { AddToPlaylistMenu } from "./AddToPlaylistMenu";
 import { DeletePlaylistModal } from "./DeletePlaylistModal";
@@ -276,25 +277,15 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
   }
 
   function toggleSelect(trackId: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(trackId)) next.delete(trackId);
-      else next.add(trackId);
-      return next;
-    });
+    setSelected((prev) => toggled(prev, trackId));
   }
 
   function selectAllOnPage() {
     setSelected((prev) => {
       const pageIds = tracks.map((t) => t.id);
-      const allSelected = pageIds.every((id) => prev.has(id));
-      const next = new Set(prev);
-      if (allSelected) {
-        pageIds.forEach((id) => next.delete(id));
-      } else {
-        pageIds.forEach((id) => next.add(id));
-      }
-      return next;
+      return pageIds.every((id) => prev.has(id))
+        ? new Set([...prev].filter((id) => !pageIds.includes(id)))
+        : new Set([...prev, ...pageIds]);
     });
   }
 

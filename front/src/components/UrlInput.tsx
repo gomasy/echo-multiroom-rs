@@ -161,8 +161,7 @@ export function UrlInput({ onExtract, onUploaded, onUnauthorized, showToast }: P
         />
       </div>
 
-      {/* The query and the results stay up as tracks are picked: one search
-          often yields several worth fetching, and each pick is independent. */}
+      {/* Stays up as tracks are picked: one search often yields several. */}
       {results && (
         <div className="search-results">
           <div className="search-results-header section-label">
