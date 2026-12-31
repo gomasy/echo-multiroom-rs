@@ -1,6 +1,5 @@
 //! Playback mode (what happens when a track ends) and the sleep timer.
 
-use super::model::DeviceUpdate;
 use super::{AppState, REDIS_KEY_PLAYBACK_MODE, REDIS_KEY_SLEEP_TIMER, now_f64};
 use super::{redis_or, warn_redis};
 use redis::AsyncCommands;
@@ -71,10 +70,10 @@ impl AppState {
     }
 
     /// Returns false when out of range, leaving a running timer alone.
-    pub async fn set_sleep_timer(self: &Arc<Self>, minutes: u64) -> Option<f64> {
+    pub async fn set_sleep_timer(self: &Arc<Self>, minutes: u64) -> bool {
         if !(1..=MAX_SLEEP_TIMER_MINUTES).contains(&minutes) {
             tracing::warn!("Rejecting out-of-range sleep timer: {minutes} minutes");
-            return None;
+            return false;
         }
         let generation = self.sleep_timer_gen.fetch_add(1, Ordering::Relaxed) + 1;
         let expiry = now_f64() + (minutes as f64) * 60.0;
@@ -87,7 +86,7 @@ impl AppState {
         );
 
         self.spawn_sleep_expiry(time::Duration::from_secs(minutes * 60), generation);
-        Some(expiry)
+        true
     }
 
     /// Re-spawn the expiry task after a restart.
@@ -126,9 +125,7 @@ impl AppState {
                 Vec::new()
             );
             for did in &device_ids {
-                state
-                    .update_device(did, DeviceUpdate::new().status("stopped"))
-                    .await;
+                state.stop_device(did).await;
             }
             state.broadcast_devices().await;
             state.broadcast_sleep_timer().await;

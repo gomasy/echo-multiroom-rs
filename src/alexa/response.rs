@@ -64,6 +64,7 @@ pub(super) async fn play_directive(ctx: &ReqCtx<'_>, next: &NextUp) -> Value {
 /// A play the user asked for, which earns a fresh retry budget.
 pub(super) async fn play_explicit(ctx: &ReqCtx<'_>, track: AudioTrack, offset_ms: u64) -> Value {
     ctx.state.clear_playback_failures(&ctx.device_id).await;
+    let offset_ms = track.clamp_offset_ms(offset_ms);
     play_directive(ctx, &NextUp::at(track, offset_ms)).await
 }
 

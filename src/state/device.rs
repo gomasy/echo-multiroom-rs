@@ -48,31 +48,39 @@ static PUSH_QUEUE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 
 impl AppState {
     pub(crate) async fn write_device(&self, dev: &DeviceState) {
+        let id = &dev.device_id;
         let json_str = match serde_json::to_string(dev) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("Failed to serialize device {}: {e}", dev.device_id);
+                tracing::warn!("Failed to serialize device {id}: {e}");
                 return;
             }
         };
         let mut conn = self.redis.clone();
-        if let Err(e) = conn
-            .hset::<_, _, _, ()>(REDIS_KEY_DEVICES, &dev.device_id, json_str)
-            .await
-        {
-            tracing::warn!("Redis error writing device {}: {e}", dev.device_id);
-        }
+        warn_redis!(
+            "writing device {id}",
+            conn.hset(REDIS_KEY_DEVICES, id, json_str).await
+        );
+    }
+
+    async fn try_get_device(&self, device_id: &str) -> redis::RedisResult<Option<DeviceState>> {
+        let mut conn = self.redis.clone();
+        let json_str: Option<String> = conn.hget(REDIS_KEY_DEVICES, device_id).await?;
+        Ok(json_str.and_then(|s| serde_json::from_str(&s).ok()))
     }
 
     pub async fn get_device(&self, device_id: &str) -> Option<DeviceState> {
-        let mut conn = self.redis.clone();
         redis_or!(
             "reading device {device_id}",
-            conn.hget::<_, _, Option<String>>(REDIS_KEY_DEVICES, device_id)
-                .await,
+            self.try_get_device(device_id).await,
             None
         )
-        .and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    /// The device as clients see it (see [`DeviceState::with_pending`]).
+    pub async fn device_view(&self, device_id: &str) -> Option<DeviceState> {
+        let dev = self.get_device(device_id).await?;
+        Some(dev.with_pending(self.peek_pending(device_id).await))
     }
 
     pub(crate) async fn all_devices(&self) -> HashMap<String, DeviceState> {
@@ -92,24 +100,28 @@ impl AppState {
         conn.hkeys(REDIS_KEY_DEVICES).await
     }
 
-    pub async fn register_device(&self, device_id: &str, name: &str) -> DeviceState {
+    /// Does nothing when the read fails, so a stored device is never blanked.
+    pub async fn register_device(&self, device_id: &str, name: &str) {
+        let stored = match self.try_get_device(device_id).await {
+            Ok(stored) => stored,
+            Err(e) => {
+                tracing::warn!("Redis error reading device {device_id}: {e}");
+                return;
+            }
+        };
         let now = now_f64();
-        let mut dev = self
-            .get_device(device_id)
-            .await
-            .unwrap_or_else(|| DeviceState {
-                device_id: device_id.to_string(),
-                name: name.to_string(),
-                status: "idle".to_string(),
-                current_track: None,
-                position_ms: 0,
-                connected: true,
-                last_update: now,
-            });
+        let mut dev = stored.unwrap_or_else(|| DeviceState {
+            device_id: device_id.to_string(),
+            name: name.to_string(),
+            status: "idle".to_string(),
+            current_track: None,
+            position_ms: 0,
+            connected: true,
+            last_update: now,
+        });
         dev.connected = true;
         dev.apply(DeviceUpdate::new(), now);
         self.write_device(&dev).await;
-        dev
     }
 
     /// Returns false if the device is not registered.
@@ -131,12 +143,15 @@ impl AppState {
         )
     }
 
-    /// Record the reported stop position, moving "playing" to "paused". A
-    /// "paused"/"stopped" already set by a Pause/Stop intent is left alone.
-    pub async fn pause_if_playing(&self, device_id: &str, offset_ms: u64) {
+    /// Record the reported stop position, moving "playing" to "paused". Ignored
+    /// for a track the device has already moved on from.
+    pub async fn pause_if_playing(&self, device_id: &str, track_id: &str, offset_ms: u64) {
         let Some(mut dev) = self.get_device(device_id).await else {
             return;
         };
+        if dev.current_track.as_ref().is_none_or(|t| t.id != track_id) {
+            return;
+        }
         let mut upd = DeviceUpdate::new().position(offset_ms);
         if dev.status == "playing" {
             upd = upd.status("paused");
@@ -145,17 +160,36 @@ impl AppState {
         self.write_device(&dev).await;
     }
 
-    pub async fn remove_device(&self, device_id: &str) -> Option<DeviceState> {
-        let device = self.get_device(device_id).await?;
+    /// Mark a device stopped and drop its waiting command. The skill cannot
+    /// stop an Echo directly, so the current track plays out and nothing
+    /// follows it. Returns false if the device is not registered.
+    pub async fn stop_device(&self, device_id: &str) -> bool {
+        self.clear_pending(device_id).await;
+        self.update_device(device_id, DeviceUpdate::new().status("stopped"))
+            .await
+    }
+
+    pub async fn is_stopped(&self, device_id: &str) -> bool {
+        self.get_device(device_id)
+            .await
+            .is_some_and(|d| d.status == "stopped")
+    }
+
+    /// Returns false if the device was not registered.
+    pub async fn remove_device(&self, device_id: &str) -> bool {
         let mut conn = self.redis.clone();
-        warn_redis!(
+        let removed: i64 = redis_or!(
             "deleting device {device_id}",
-            conn.hdel(REDIS_KEY_DEVICES, device_id).await
+            conn.hdel(REDIS_KEY_DEVICES, device_id).await,
+            0
         );
+        if removed == 0 {
+            return false;
+        }
         self.clear_pending(device_id).await;
         self.clear_queue(device_id).await;
         self.clear_playback_failures(device_id).await;
-        Some(device)
+        true
     }
 
     /// Returns the consecutive failure count for this track, including this
@@ -180,8 +214,7 @@ impl AppState {
         self.playback_failures.lock().await.remove(device_id);
     }
 
-    /// Device states with their Up Next queues attached, in three round-trips
-    /// regardless of device count.
+    /// Every device as clients see it, with its Up Next queue.
     pub async fn devices_json(&self) -> Value {
         let devices = self.all_devices().await;
         if devices.is_empty() {
@@ -189,6 +222,7 @@ impl AppState {
         }
 
         let mut queues = self.queues_for(devices.keys()).await;
+        let mut pending = self.pending_for(devices.keys()).await;
         let tracks = self.fetch_tracks_for(queues.values().flatten()).await;
 
         let mut map = serde_json::Map::new();
@@ -203,7 +237,8 @@ impl AppState {
                     Some(QueueItem { entry, track })
                 })
                 .collect();
-            match serde_json::to_value(DeviceJson { device: dev, queue }) {
+            let device = dev.with_pending(pending.remove(&id));
+            match serde_json::to_value(DeviceJson { device, queue }) {
                 Ok(v) => {
                     map.insert(id, v);
                 }
@@ -229,6 +264,28 @@ impl AppState {
             vec![Vec::new(); ids.len()]
         );
         ids.into_iter().cloned().zip(queues).collect()
+    }
+
+    async fn pending_for(
+        &self,
+        device_ids: impl Iterator<Item = &String>,
+    ) -> HashMap<String, PendingCommand> {
+        let ids: Vec<&String> = device_ids.collect();
+        // MGET without keys is an error.
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let keys: Vec<String> = ids.iter().map(|id| pending_key(id)).collect();
+        let mut conn = self.redis.clone();
+        let commands: Vec<Option<String>> = redis_or!(
+            "reading pending commands",
+            conn.mget(&keys).await,
+            Vec::new()
+        );
+        ids.into_iter()
+            .zip(commands)
+            .filter_map(|(id, s)| Some((id.clone(), serde_json::from_str(&s?).ok()?)))
+            .collect()
     }
 
     /// Update the copy each device state holds of its current track, which is
@@ -261,7 +318,6 @@ impl AppState {
         track: AudioTrack,
         offset_ms: u64,
     ) -> WriteOutcome {
-        let dev = self.get_device(device_id).await;
         let cmd = PendingCommand {
             action: "play".to_string(),
             track,
@@ -275,36 +331,19 @@ impl AppState {
             }
         };
         let mut conn = self.redis.clone();
-        let queued: i64 = match QUEUE_PLAY_SCRIPT
+        let result = QUEUE_PLAY_SCRIPT
             .key(REDIS_KEY_DEVICES)
             .key(pending_key(device_id))
             .arg(device_id)
             .arg(json_str)
             .arg(PENDING_TTL_SECS)
             .invoke_async(&mut conn)
-            .await
-        {
-            Ok(queued) => queued,
-            Err(e) => {
-                tracing::warn!("Redis error queueing play for {device_id}: {e}");
-                return WriteOutcome::Failed;
-            }
-        };
-        if queued == 0 {
-            return WriteOutcome::Gone;
+            .await;
+        let outcome = WriteOutcome::from_script("queueing play", device_id, result);
+        if outcome == WriteOutcome::Written {
+            self.clear_playback_failures(device_id).await;
         }
-
-        self.clear_playback_failures(device_id).await;
-        // Aligned to the queued start offset, which Resume and the web UI read
-        if let Some(mut dev) = dev {
-            let upd = DeviceUpdate::new()
-                .status("queued")
-                .track(cmd.track)
-                .position(offset_ms);
-            dev.apply(upd, now_f64());
-            self.write_device(&dev).await;
-        }
-        WriteOutcome::Written
+        outcome
     }
 
     pub async fn take_pending(&self, device_id: &str) -> Option<PendingCommand> {
@@ -321,28 +360,14 @@ impl AppState {
         Self::parse_pending(device_id, result)
     }
 
-    /// Cancel a queued web play, leaving the device idle. Returns false if
-    /// the device is unknown or not queued.
-    pub async fn cancel_pending(&self, device_id: &str) -> bool {
-        let Some(mut dev) = self.get_device(device_id).await else {
-            return false;
-        };
-        if dev.status != "queued" {
-            return false;
-        }
-        self.take_pending(device_id).await;
-        dev.current_track = None;
-        dev.apply(DeviceUpdate::new().status("idle").position(0), now_f64());
-        self.write_device(&dev).await;
-        true
-    }
-
-    pub async fn clear_pending(&self, device_id: &str) {
+    /// Drop the waiting command. Returns whether there was one.
+    pub async fn clear_pending(&self, device_id: &str) -> bool {
         let mut conn = self.redis.clone();
-        warn_redis!(
+        redis_or!(
             "clearing pending for {device_id}",
-            conn.del(pending_key(device_id)).await
-        );
+            conn.del::<_, i64>(pending_key(device_id)).await,
+            0
+        ) > 0
     }
 
     pub async fn push_queue(&self, device_id: &str, track_id: &str) -> WriteOutcome {

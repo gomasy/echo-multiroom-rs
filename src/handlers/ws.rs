@@ -150,7 +150,7 @@ async fn handle_ws_message(
                 Some(0) => state.cancel_sleep_timer().await,
                 Some(minutes) => {
                     // A rejected value leaves a running timer alone
-                    if state.set_sleep_timer(minutes).await.is_none() {
+                    if !state.set_sleep_timer(minutes).await {
                         return;
                     }
                 }

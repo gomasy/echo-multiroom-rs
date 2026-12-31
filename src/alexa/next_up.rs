@@ -51,7 +51,13 @@ pub(super) async fn queued_or_auto_next(
     current_token: &str,
     allow_live_auto: bool,
 ) -> Option<NextUp> {
-    match pending_or_queue_next(ctx, current_token).await {
+    if let Some(next) = pending_next(ctx).await {
+        return Some(next);
+    }
+    if ctx.state.is_stopped(&ctx.device_id).await {
+        return None;
+    }
+    match queue_next(ctx, current_token).await {
         Ok(Some(next)) => return Some(next),
         Ok(None) => {}
         // Queue state unconfirmed
@@ -73,12 +79,18 @@ pub(super) async fn pending_or_queue_next(
     ctx: &ReqCtx<'_>,
     current_token: &str,
 ) -> Result<Option<NextUp>, ()> {
-    if let Some(cmd) = ctx.state.peek_pending(&ctx.device_id).await
-        && cmd.action == "play"
-    {
-        return Ok(Some(NextUp::at(cmd.track, cmd.offset_ms)));
+    match pending_next(ctx).await {
+        Some(next) => Ok(Some(next)),
+        None => queue_next(ctx, current_token).await,
     }
+}
 
+async fn pending_next(ctx: &ReqCtx<'_>) -> Option<NextUp> {
+    let cmd = ctx.state.peek_pending(&ctx.device_id).await?;
+    (cmd.action == "play").then(|| NextUp::at(cmd.track, cmd.offset_ms))
+}
+
+async fn queue_next(ctx: &ReqCtx<'_>, current_token: &str) -> Result<Option<NextUp>, ()> {
     // The playing track's own entry is still there if PlaybackStarted failed to
     // consume it.
     while let Some((entry, track)) = ctx.state.peek_queue(&ctx.device_id).await {

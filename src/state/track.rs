@@ -204,8 +204,7 @@ impl AppState {
                 .as_ref()
                 .is_some_and(|t| ids.contains(t.id.as_str()))
             {
-                dev.current_track = None;
-                dev.status = "idle".to_string();
+                dev.clear_track(now_f64());
                 self.write_device(&dev).await;
             }
         }

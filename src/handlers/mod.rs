@@ -131,7 +131,7 @@ pub(crate) async fn track_or_404(state: &AppState, track_id: &str) -> AppResult<
 
 pub(crate) async fn device_or_404(state: &AppState, device_id: &str) -> AppResult<DeviceState> {
     state
-        .get_device(device_id)
+        .device_view(device_id)
         .await
         .ok_or_else(|| AppError::not_found("Device not found"))
 }

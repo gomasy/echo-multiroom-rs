@@ -260,7 +260,7 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 
 Keys used to start with `youtube:`. Any such key is renamed at startup, before anything else reads Redis; TTLs are kept, keys this application never used are left alone, and one whose new name is already taken stays where it is with a warning. If the migration fails the server does not start, since running would create a second library beside the old one. The next start picks up where it stopped.
 
-All state lives in Redis, so tracks, devices and queued play commands survive restarts. Pending play commands carry a native Redis TTL (10 minutes) and are consumed atomically via `GETDEL`.
+All state lives in Redis, so tracks, devices and queued play commands survive restarts. Pending play commands carry a native Redis TTL (10 minutes) and are consumed atomically via `GETDEL`. They are kept apart from the device state, which clients are shown as `queued` for as long as one is waiting.
 
 The play-next queue is a per-device Redis list of unique entries (`{track_id}#{millis}`, the same format as AudioPlayer tokens). A queued playback uses its entry as the token, so consumption is an exact `LREM` value match: the entry is removed once playback is confirmed (`AudioPlayer.PlaybackStarted`) or fails (`PlaybackFailed`, so an unplayable item never jams the queue). A discarded ENQUEUE or a re-delivered event therefore never loses or double-consumes a track, and removing an item from the Web UI can never delete the wrong one. When a track finishes, the next is chosen in priority order: pending play command → play-next queue → playback mode.
 
@@ -411,7 +411,7 @@ The playback mode can be switched by voice while a track plays, with Alexa's bui
 
 ### Sleep Timer
 
-A sleep timer can be set from the Web UI (15 min, 30 min, 1 h, 3 h, 6 h). On expiry all devices are stopped and the playback mode is set to "off". The countdown is displayed in real time on all clients, and setting a new timer cancels any existing one. The expiry lives in `multiroom:sleep_timer` with a Redis TTL; a generation counter keeps a stale spawned task from firing after a cancellation or reset.
+A sleep timer can be set from the Web UI (15 min, 30 min, 1 h, 3 h, 6 h). On expiry the playback mode is set to "off", waiting play commands are dropped and all devices are marked stopped: a skill cannot stop an Echo unasked, so the current track plays out and nothing follows it. The play-next queues are kept for the next start. The countdown is displayed in real time on all clients, and setting a new timer cancels any existing one. The expiry lives in `multiroom:sleep_timer` with a Redis TTL; a generation counter keeps a stale spawned task from firing after a cancellation or reset.
 
 ### Browser Preview
 

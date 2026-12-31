@@ -4,8 +4,8 @@
 
 use super::{AppError, AppResult, client_locale, device_or_404, track_or_404, written_or_err};
 use crate::state::{
-    AppState, AudioTrack, DeviceState, DeviceUpdate, PlayAllRequest, PlayRequest, SeekRequest,
-    SyncRequest, WriteOutcome,
+    AppState, AudioTrack, DeviceState, PlayAllRequest, PlayRequest, SeekRequest, SyncRequest,
+    WriteOutcome,
 };
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -156,7 +156,7 @@ pub async fn cancel_pending(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    let cancelled = state.cancel_pending(&device_id).await;
+    let cancelled = state.clear_pending(&device_id).await;
     // Broadcast even on a miss: the client's view may be the stale one
     state.broadcast_devices().await;
     if !cancelled {
@@ -251,12 +251,7 @@ pub async fn stop_device(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    // update_device already reads the device, so it reports the 404 rather than
-    // us paying for a second lookup
-    if !state
-        .update_device(&device_id, DeviceUpdate::new().status("stopped"))
-        .await
-    {
+    if !state.stop_device(&device_id).await {
         return Err(AppError::not_found("Device not found"));
     }
     state.broadcast_devices().await;
@@ -268,10 +263,9 @@ pub async fn delete_device(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    state
-        .remove_device(&device_id)
-        .await
-        .ok_or_else(|| AppError::not_found("Device not found"))?;
+    if !state.remove_device(&device_id).await {
+        return Err(AppError::not_found("Device not found"));
+    }
     state.broadcast_devices().await;
     Ok(Json(json!({ "status": "ok" })))
 }

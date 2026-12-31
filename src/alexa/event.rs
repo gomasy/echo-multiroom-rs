@@ -42,10 +42,8 @@ pub(super) async fn on_audio_event(ctx: &ReqCtx<'_>, event_type: &str, body: &Va
         }
         "AudioPlayer.PlaybackStopped" => {
             // Also fires for external interruptions (other content starting).
-            // "paused" stops the client's estimated position from advancing
-            // while playback is actually stopped.
             ctx.state
-                .pause_if_playing(&ctx.device_id, event.offset)
+                .pause_if_playing(&ctx.device_id, event.track_id, event.offset)
                 .await;
         }
         "AudioPlayer.PlaybackNearlyFinished" => {
@@ -73,6 +71,18 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
     let state = ctx.state;
     let device_id = &ctx.device_id;
 
+    // The offset is compared too, so a newer seek that arrived between the
+    // directive and the start is not taken for this one.
+    let satisfies_pending = state
+        .peek_pending(device_id)
+        .await
+        .is_some_and(|cmd| cmd.track.id == event.track_id && cmd.offset_ms == event.offset);
+
+    // Enqueued before the device was stopped (by the sleep timer, say).
+    if !satisfies_pending && state.is_stopped(device_id).await {
+        tracing::info!("Stopping enqueued track on {} (stopped)", ctx.log_id());
+        return stop_directive(ctx, "stopped").await;
+    }
     // NearlyFinished often fires right after a track starts, so the mode may
     // have been switched off since the ENQUEUE.
     if is_auto_token(event.token) && state.playback_mode_is_off().await {
@@ -88,14 +98,7 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
         upd = upd.track(track);
     }
     state.update_device(device_id, upd).await;
-    // Retire the pending command this play satisfied. The offset is compared
-    // too, so a newer seek that arrived between the directive and the start is
-    // not cleared by it.
-    if state
-        .peek_pending(device_id)
-        .await
-        .is_some_and(|cmd| cmd.track.id == event.track_id && cmd.offset_ms == event.offset)
-    {
+    if satisfies_pending {
         state.clear_pending(device_id).await;
     }
     // Consumed here rather than at ENQUEUE, so a discarded directive loses no
@@ -112,6 +115,10 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
     let state = ctx.state;
     let device_id = &ctx.device_id;
     let err = &body["request"]["error"];
+    // The failed track may be the enqueued one, with another still playing. That
+    // one must be neither interrupted nor reported as stopped.
+    let still_playing = playing_token(body).filter(|playing| *playing != event.token);
+    let stopped = state.is_stopped(device_id).await;
 
     // An unplayable item must not block the tracks behind it.
     state.remove_queue_entry(device_id, event.token).await;
@@ -125,7 +132,9 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
                 ctx.log_id(),
                 event.track_id
             );
-            mark_idle(ctx).await;
+            if still_playing.is_none() {
+                mark_idle(ctx).await;
+            }
             return end_session();
         }
         Err(e) => {
@@ -144,36 +153,52 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
             ctx.log_id(),
             err
         );
-        mark_idle(ctx).await;
+        if still_playing.is_none() {
+            mark_idle(ctx).await;
+        }
         // No auto-selecting another live stream, which may have ended too. The
         // same-track exclusion keeps a pending command from retrying forever.
         if let Some(next) = queued_or_auto_next(ctx, event.token, false)
             .await
             .filter(|next| next.track.id != event.track_id)
         {
-            return play_directive(ctx, &next).await;
+            return match still_playing {
+                Some(current) => play_response(ctx, &next, Some(current)),
+                None => play_directive(ctx, &next).await,
+            };
         }
     } else {
-        if let Some(resp) = retry_playback(ctx, body, event.token, track, err).await {
+        // A retry would resume a stopped device.
+        if !stopped && let Some(resp) = retry_playback(ctx, body, event.token, track, err).await {
             return resp;
         }
         tracing::error!("Playback failed on {}: {:?}", ctx.log_id(), err);
-        state
-            .update_device(device_id, DeviceUpdate::new().status("error"))
-            .await;
+        if still_playing.is_none() && !stopped {
+            state
+                .update_device(device_id, DeviceUpdate::new().status("error"))
+                .await;
+        }
     }
 
     end_session()
 }
 
-/// What a finished track and an ended live stream both leave behind.
+/// The token of the track playing right now, if any.
+fn playing_token(body: &Value) -> Option<&str> {
+    let playback = &body["request"]["currentPlaybackState"];
+    (playback["playerActivity"] == "PLAYING")
+        .then(|| playback["token"].as_str())
+        .flatten()
+}
+
+/// What a finished track and an ended live stream both leave behind. "stopped"
+/// is kept, for [`on_playback_started`] to stop a track already enqueued.
 async fn mark_idle(ctx: &ReqCtx<'_>) {
-    ctx.state
-        .update_device(
-            &ctx.device_id,
-            DeviceUpdate::new().status("idle").position(0),
-        )
-        .await;
+    let mut upd = DeviceUpdate::new().position(0);
+    if !ctx.state.is_stopped(&ctx.device_id).await {
+        upd = upd.status("idle");
+    }
+    ctx.state.update_device(&ctx.device_id, upd).await;
 }
 
 /// A retry directive, or None when it is not warranted or consecutive failures

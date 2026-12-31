@@ -341,6 +341,26 @@ impl DeviceState {
         self.last_update = now;
     }
 
+    /// Forget the current track, leaving the device idle.
+    pub(crate) fn clear_track(&mut self, now: f64) {
+        self.current_track = None;
+        self.apply(DeviceUpdate::new().status("idle").position(0), now);
+    }
+
+    /// The state clients see: a waiting command is shown as "queued". Never
+    /// stored, so the real state is back once the command is gone.
+    pub(crate) fn with_pending(mut self, pending: Option<PendingCommand>) -> Self {
+        if let Some(cmd) = pending {
+            self.status = "queued".to_string();
+            self.current_track = Some(cmd.track);
+            self.position_ms = cmd.offset_ms;
+        } else if self.status == "queued" {
+            // Stored by an older version.
+            self.status = "idle".to_string();
+        }
+        self
+    }
+
     pub fn playback_in_progress(&self) -> bool {
         matches!(self.status.as_str(), "playing" | "paused")
     }
