@@ -14,7 +14,9 @@ use super::ytdlp::{
     DownloadError, PROGRESS_PREFIX, abort_reader, fetch_metadata, parse_progress_percent,
     spawn_reader, spawn_yt_dlp, stderr_snippet, stop_yt_dlp,
 };
-use super::{AUDIO_EXT, AppState, REDIS_KEY_TRACKS, REDIS_KEY_TRACKS_ORDER, now_f64, watch_url};
+use super::{
+    AUDIO_EXT, AppState, REDIS_KEY_TRACKS, REDIS_KEY_TRACKS_ORDER, is_upload_id, now_f64, watch_url,
+};
 use redis::AsyncCommands;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,7 +93,7 @@ impl AppState {
     /// and a metadata refresh cannot interleave their writes. Reported as a
     /// cancellation while a deletion is in flight: anything registered for the
     /// video is on its way out.
-    async fn under_extract_slot<F>(
+    pub(super) async fn under_extract_slot<F>(
         self: &Arc<Self>,
         video_id: &str,
         cancel: &CancellationToken,
@@ -234,19 +236,6 @@ impl AppState {
             AudioTrack::from_meta(video_id, &meta, now_f64(), output_str)
         };
 
-        // Registration makes the track visible, so a failure here has to
-        // surface rather than report a phantom success.
-        let json_str = match track.to_redis_json() {
-            Ok(json) => json,
-            Err(e) => {
-                if let Some(path) = &published_path {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                return Err(DownloadError::Failed(format!(
-                    "Failed to serialize track: {e}"
-                )));
-            }
-        };
         if published_path.is_none() {
             // With no file to publish, this check is the commit point. The
             // guard is dropped before the Redis call: holding it across Redis
@@ -255,6 +244,34 @@ impl AppState {
             let _commit_guard = self.download_cancel.lock().await;
             DownloadError::check(cancel)?;
         }
+        self.register_track(&track, published_path.as_deref(), slot)
+            .await?;
+        tracing::info!("Ready: {} ({}s)", track.title, track.duration);
+        Ok(track)
+    }
+
+    /// Store a new track at the front of the library, its file (if it keeps
+    /// one) already published at `published_path`.
+    pub(super) async fn register_track(
+        &self,
+        track: &AudioTrack,
+        published_path: Option<&Path>,
+        slot: &ExtractSlot,
+    ) -> Result<(), DownloadError> {
+        let video_id = &track.id;
+        // Registration makes the track visible, so a failure here has to
+        // surface rather than report a phantom success.
+        let json_str = match track.to_redis_json() {
+            Ok(json) => json,
+            Err(e) => {
+                if let Some(path) = published_path {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
+                return Err(DownloadError::Failed(format!(
+                    "Failed to serialize track: {e}"
+                )));
+            }
+        };
         // The track is committed from here. Redis may have applied HSET even if
         // the response was lost, so a published file is left in place: a
         // registered track must never point at a missing cache, and the cache
@@ -282,13 +299,10 @@ impl AppState {
         // the writes above are undone here rather than making the deletion
         // wait. One landing after this check removes them itself.
         if slot.is_deleted() {
-            self.discard_registration(video_id, published_path.as_deref())
-                .await;
+            self.discard_registration(video_id, published_path).await;
             return Err(DownloadError::Cancelled);
         }
-
-        tracing::info!("Ready: {} ({}s)", track.title, track.duration);
-        Ok(track)
+        Ok(())
     }
 
     /// Undo this attempt's registration after a concurrent deletion, leaving
@@ -425,7 +439,7 @@ impl AppState {
         let existing = self
             .get_track(video_id)
             .await
-            .filter(AudioTrack::keeps_file)?;
+            .filter(AudioTrack::can_release)?;
         let track = AudioTrack {
             streamed: true,
             file_path: String::new(),
@@ -533,7 +547,7 @@ impl AppState {
     /// Create an empty directory owned by a single download attempt. The name
     /// only has to be unique among live attempts; the retry covers a leftover
     /// directory from a crashed run that happens to collide.
-    async fn create_staging_dir(&self, video_id: &str) -> Result<PathBuf, String> {
+    pub(super) async fn create_staging_dir(&self, video_id: &str) -> Result<PathBuf, String> {
         let root = self.cache_dir.join(DOWNLOAD_STAGING_DIR);
         tokio::fs::create_dir_all(&root)
             .await
@@ -554,7 +568,7 @@ impl AppState {
     /// Move a finished download into the cache under the cancellation lock, so
     /// cancellation and publication cannot interleave: either the stop wins and
     /// no file appears, or the file is already published and stays.
-    async fn publish_download(
+    pub(super) async fn publish_download(
         &self,
         cancel: &CancellationToken,
         staged_path: &Path,
@@ -653,8 +667,16 @@ impl AppState {
     }
 }
 
+/// The URL to fetch a track from. An upload has none: its file was the only
+/// copy.
 fn fetchable_url(track_id: &str) -> Result<String, DownloadError> {
-    watch_url(track_id).ok_or_else(|| "Unsupported track ID".into())
+    watch_url(track_id).ok_or_else(|| {
+        if is_upload_id(track_id) {
+            "An uploaded file cannot be fetched again; upload it once more".into()
+        } else {
+            "Unsupported track ID".into()
+        }
+    })
 }
 
 /// Discard a staging directory along with whatever yt-dlp left in it.

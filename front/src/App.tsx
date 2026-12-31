@@ -78,6 +78,11 @@ export function App() {
     showToast(`${t("common.trackFetched")}: ${track.title}`);
   }, [showToast]);
 
+  const handleUploaded = useCallback((track: Track) => {
+    setCurrentTrack(track);
+    showToast(`${t("upload.done")}: ${track.title}`);
+  }, [showToast]);
+
   const handleExtractError = useCallback((error: string) => {
     showToast(`${t("common.error")}: ${error}`);
   }, [showToast]);
@@ -166,6 +171,7 @@ export function App() {
         <UrlInput
           onUnauthorized={onUnauthorized}
           onExtract={(url, stream) => send({ type: "extract_audio", url, stream })}
+          onUploaded={handleUploaded}
           showToast={showToast}
         />
         <DownloadList

@@ -21,6 +21,7 @@
 //! - [`remux`] — rebuilding a downloaded file's container before it is served
 //! - [`job`] — the stopping rules shared by the background per-video jobs
 //! - [`ytdlp`] — running yt-dlp and reaping its process group
+//! - [`upload`] — registering an uploaded audio file
 //! - [`url`] — recognizing supported URLs, and the track IDs they map to
 
 use download::ExtractSlot;
@@ -50,6 +51,7 @@ mod progress;
 mod relay;
 mod remux;
 mod track;
+mod upload;
 mod url;
 mod ytdlp;
 
@@ -62,8 +64,9 @@ pub use model::{
     auto_token, is_auto_token, new_token, token_start_offset, token_track_id, with_start_offset,
 };
 pub use relay::{RelaySource, live_source};
+pub use upload::{StagedUpload, UploadInfo};
 pub(crate) use url::watch_url;
-pub use url::{UrlKind, classify_url};
+pub use url::{UrlKind, classify_url, is_upload_id};
 pub use ytdlp::{DownloadError, run_yt_dlp};
 pub(crate) use ytdlp::{spawn_reader, stderr_snippet};
 
@@ -351,6 +354,12 @@ pub(crate) fn since_epoch() -> std::time::Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
+}
+
+/// A time-derived ID suffix, fine enough to tell two consecutive calls apart.
+fn time_id() -> String {
+    let d = since_epoch();
+    format!("{:x}{:05x}", d.as_millis(), d.subsec_nanos() & 0xfffff)
 }
 
 pub(crate) fn now_f64() -> f64 {

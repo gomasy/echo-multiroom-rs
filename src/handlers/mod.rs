@@ -6,6 +6,7 @@
 //! - [`audio`] — serving audio bytes to Echo devices and the browser
 //! - [`search`] — YouTube search
 //! - [`tracks`] — the audio library: listing, ordering, deletion, metadata
+//! - [`uploads`] — adding a track from an uploaded audio file
 //! - [`playlists`] — named playlists and their membership
 //! - [`devices`] — device state, playback commands, Up Next queues
 //! - [`cache`] — the state of the audio cache, and repairing it
@@ -24,6 +25,7 @@ mod library;
 mod playlists;
 mod search;
 mod tracks;
+mod uploads;
 mod ws;
 
 pub use alexa::alexa_webhook;
@@ -44,6 +46,7 @@ pub use tracks::{
     bulk_delete_tracks, delete_track, download_tracks, list_tracks, refresh_tracks_metadata,
     release_tracks, reorder_track,
 };
+pub use uploads::upload_track;
 pub use ws::ws_upgrade;
 
 use crate::state::{AppState, AudioTrack, DeviceState, WriteOutcome};
@@ -75,6 +78,12 @@ impl AppError {
     pub(crate) fn conflict(msg: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
+            message: msg.into(),
+        }
+    }
+    pub(crate) fn payload_too_large(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
             message: msg.into(),
         }
     }

@@ -1,6 +1,6 @@
 # Echo MultiRoom
 
-A Spotify Connect-style system for simultaneously playing audio from YouTube and other video sites on multiple Amazon Echo Dot devices.
+A Spotify Connect-style system for simultaneously playing audio from YouTube, other video sites and your own files on multiple Amazon Echo Dot devices.
 Built with axum + tokio (backend) and React + TypeScript (frontend).
 
 ## Project Structure
@@ -42,12 +42,14 @@ echo-multiroom-rs/
 │   │   ├── relay.rs            # Resolving & keeping a streamed track's CDN URL
 │   │   ├── job.rs              # Stopping rules for background per-video jobs
 │   │   ├── ytdlp.rs            # yt-dlp invocation & process group reaping
+│   │   ├── upload.rs           # Converting & registering an uploaded file
 │   │   └── url.rs              # Supported sites: URL recognition & track IDs
 │   └── handlers/           # HTTP / WebSocket handlers, mirroring the split above
 │       ├── mod.rs              # Error type, shared 404 lookups, response locale
 │       ├── audio.rs            # Audio streaming, live & streamed relays, signed stream URLs
 │       ├── search.rs           # YouTube search
 │       ├── tracks.rs           # Track listing, reordering, deletion
+│       ├── uploads.rs          # Audio file upload
 │       ├── playlists.rs        # Playlist CRUD & membership
 │       ├── devices.rs          # Device state, playback commands, device sync
 │       ├── cache.rs            # Cache status, orphan cleanup, missing-file repair
@@ -219,7 +221,7 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 ## Usage
 
 1. Open `http://localhost:8888`
-2. Paste a video URL (auto-extracted on paste; see [Supported Sites](#supported-sites)), or type keywords and press 検索 to search YouTube and pick a result. A YouTube playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
+2. Paste a video URL (auto-extracted on paste; see [Supported Sites](#supported-sites)), or type keywords and press 検索 to search YouTube and pick a result. 「音声ファイルを追加」 registers a file of your own instead. A YouTube playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
 3. Say **「アレクサ、マルチルーム プレーヤーを開いて」** to each Echo
 4. Select devices in the Web UI and click play, then say the phrase again on each Echo to start playback
 5. Optionally pick a playback mode (off / loop / repeat one / shuffle) to auto-play the next track, and narrow the scope to a playlist with 再生範囲
@@ -277,6 +279,16 @@ If the track metadata hash is lost (Redis wiped, say), the next `GET /api/tracks
 Search, playlist import and playlist sync are YouTube only. Short links that redirect (`b23.tv`, `on.soundcloud.com`) are not resolved; paste the full URL. Streaming from Bilibili needs an ffmpeg whose HTTP client has `-request_size` (the container image does). Videos that need an account, or that are blocked in the server's region, fail as they would in yt-dlp. Vimeo and Bandcamp are left out because yt-dlp currently cannot fetch them without a login or past their bot check.
 
 Only listed hosts are accepted, and what was typed never reaches yt-dlp: a URL is reduced to a track ID, and the URL to fetch is rebuilt from that (`watch_url` in `src/state/url.rs`). The ID is also the cache file name, which is what lets a library be rebuilt from `audio_cache/`. To add a site, extend `extract_site_id` and `watch_url` there and `SUPPORTED_HOSTS` in `UrlInput.tsx`.
+
+### Uploaded Files
+
+「音声ファイルを追加」 sends a file to `POST /api/tracks/upload`, with a title and artist if given; a blank title falls back to the file's own tag, then its name. MP4/M4A, MP3, FLAC, WAV, Ogg, WebM/Matroska, AAC and AIFF are read. AAC is copied and anything else is encoded to 192 kbps AAC, and the result is served like any cached track. The limit is 1 GiB; a reverse proxy in front may set a lower one (nginx's `client_max_body_size` defaults to 1 MB).
+
+The converted file in `audio_cache/` is the only copy, which changes a few things:
+
+- Uploads are left out of 「メタデータ更新」, 「ストリーミング化」, 「欠損を再取得」 and the orphan cleanup
+- Title and artist are also written into the file's tags, so a library rebuilt after losing Redis gets them back
+- A library export carries the entry but not the audio. To move uploads to another server, copy `audio_cache/upload.*.m4a` across as well and back them up yourself
 
 ### Download Progress
 
@@ -369,7 +381,7 @@ A live stream is queued from zero instead: it has no position to match, and the 
 
 The cache directory and the library drift apart in both directions, and neither direction is visible from the track list alone. `GET /api/cache` reports both, and the 「メンテナンス」 panel is where they surface:
 
-- **Missing audio** — a track registered with no file behind it (Redis restored from a backup, a file deleted by hand). It fails only when an Echo is asked for it, so the library list marks the row 「音源なし」 and 「欠損を再取得」 re-downloads every such track. Live and streamed tracks never had a file and are never counted.
+- **Missing audio** — a track registered with no file behind it (Redis restored from a backup, a file deleted by hand). It fails only when an Echo is asked for it, so the library list marks the row 「音源なし」 and 「欠損を再取得」 re-downloads every such track. Live and streamed tracks never had a file and are never counted; a lost upload is marked but has to be uploaded again.
 - **Orphaned files** — a cached file no registered track claims, left by a deletion that could not reach Redis. 「不要を削除」 removes them. Only files older than ten minutes count: a download publishes its file into the cache moments before it registers the track, and a young unclaimed file is far more likely to be a download landing right now.
 
 A recovery is an ordinary download, which prepends — right for a track being added, wrong for one being repaired. So the order list is snapshotted first and each finished track is put back just after the last id that preceded it there and is still present, which leaves the rest of the order exactly as concurrent edits left it.
@@ -378,7 +390,7 @@ The track list itself only stats the page being served, so a library of any size
 
 ### Library Backup
 
-Redis holds what no audio file records: which videos the library knows, the order they play in, and the playlists they belong to. The audio can always be fetched again — the cache scan rebuilds track metadata from the files alone — but the order and the playlists exist in exactly one place. `GET /api/library/export` is the copy that outlives it, a single JSON document carrying the track list in library order, every playlist with its membership, the playback mode and the selection scope. No file path appears in it: `AudioTrack` skips that field, so a document from one machine says nothing about another's disk.
+Redis holds what no audio file records: which videos the library knows, the order they play in, and the playlists they belong to. The audio can be fetched again, uploads aside — the cache scan rebuilds track metadata from the files alone — but the order and the playlists exist in exactly one place. `GET /api/library/export` is the copy that outlives it, a single JSON document carrying the track list in library order, every playlist with its membership, the playback mode and the selection scope. No file path appears in it: `AudioTrack` skips that field, so a document from one machine says nothing about another's disk.
 
 `POST /api/library/import` applies one back, additively:
 
@@ -447,6 +459,7 @@ Broadcast frames:
 | GET | `/api/audio/{id}/url` | Yes | Get a signed stream URL for browser preview |
 | GET | `/api/search` | Yes | Search YouTube (`q`, optional `limit`) |
 | GET | `/api/tracks` | Yes | List the tracks no playlist holds, or a playlist's with `playlist` (paginated, optional `q`) |
+| POST | `/api/tracks/upload` | Yes | Register the audio file sent as the body (`filename`, optional `title` and `channel`) |
 | POST | `/api/tracks/reorder` | Yes | Move a track within the library or a playlist order |
 | POST | `/api/tracks/bulk-delete` | Yes | Bulk-delete tracks by ID list |
 | POST | `/api/tracks/refresh-metadata` | Yes | Start a background metadata refresh (`track_ids`) |

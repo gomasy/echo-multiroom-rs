@@ -14,7 +14,7 @@ use super::url::{is_playlist_id, is_video_id};
 use super::ytdlp::{DownloadError, run_yt_dlp_cancellable};
 use super::{
     AppState, REDIS_KEY_ACTIVE_PLAYLIST, REDIS_KEY_PLAYLISTS, REDIS_KEY_PLAYLISTS_ORDER,
-    REDIS_PLAYLIST_SEEN_PREFIX, now_f64, playlist_key, since_epoch,
+    REDIS_PLAYLIST_SEEN_PREFIX, now_f64, playlist_key, time_id,
 };
 use super::{redis_or, warn_redis};
 use redis::AsyncCommands;
@@ -774,10 +774,8 @@ fn serialize_playlist(playlist: &Playlist) -> Option<String> {
         .ok()
 }
 
-/// Generate a playlist ID ("pl" + time-derived value; unique enough for creation frequency).
 fn new_playlist_id() -> String {
-    let d = since_epoch();
-    format!("pl{:x}{:05x}", d.as_millis(), d.subsec_nanos() & 0xfffff)
+    format!("pl{}", time_id())
 }
 
 #[cfg(test)]

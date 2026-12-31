@@ -338,6 +338,37 @@ export async function searchYouTube(
   return data.results ?? [];
 }
 
+/** Uploads cannot be downloaded again. */
+export function isUpload(track: Track): boolean {
+  return track.id.startsWith("upload.");
+}
+
+/** Register an audio file as a track. A blank title is left to the file's tags. */
+export async function uploadTrack(
+  file: File,
+  title: string,
+  channel: string,
+  onUnauthorized?: () => void,
+): Promise<Track> {
+  const query = new URLSearchParams({ filename: file.name });
+  if (title) query.set("title", title);
+  if (channel) query.set("channel", channel);
+  const res = await authFetch(
+    `/api/tracks/upload?${query}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    },
+    onUnauthorized,
+  );
+  if (res.status === 413) throw new Error(t("upload.tooLarge"));
+  if (res.status === 400) throw new Error(t("upload.unreadable"));
+  if (!res.ok) throw new Error(t("upload.failed"));
+  const data: { track: Track } = await res.json();
+  return data.track;
+}
+
 export async function playTracks(
   trackId: string,
   deviceIds: string[],

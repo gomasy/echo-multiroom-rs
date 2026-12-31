@@ -1,7 +1,7 @@
 //! Exporting the library structure and importing it back.
 
 use super::{AppError, AppResult, client_locale};
-use crate::state::{AppState, LIBRARY_EXPORT_VERSION, LibraryExport};
+use crate::state::{AppState, LIBRARY_EXPORT_VERSION, LibraryExport, is_upload_id};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Json;
@@ -45,17 +45,15 @@ pub async fn import_library(
 
     let outcome = state.import_library(&req.doc).await;
     let missing = outcome.missing_ids.len();
-    let downloading = if req.download && missing > 0 {
+    let mut fetchable = outcome.missing_ids;
+    fetchable.retain(|id| !is_upload_id(id));
+    let downloading = if req.download { fetchable.len() } else { 0 };
+    if downloading > 0 {
         // Streamed tracks come back streamed.
         let streamed = req.doc.tracks.iter().filter(|t| t.streamed);
         let streamed = streamed.map(|t| t.id.clone()).collect();
-        state
-            .start_track_recovery(outcome.missing_ids, streamed)
-            .await;
-        missing
-    } else {
-        0
-    };
+        state.start_track_recovery(fetchable, streamed).await;
+    }
 
     let locale = client_locale(&headers);
     Ok(Json(json!({

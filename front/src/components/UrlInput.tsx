@@ -4,11 +4,13 @@ import { showApiError } from "../errors";
 import { t } from "../i18n";
 import { loadStreamMode, saveStreamMode } from "../prefs";
 import { TrackRowInfo } from "./TrackRowInfo";
+import { UploadForm } from "./UploadForm";
 import type { Track } from "../types";
 
 interface Props {
   /** Returns whether the request went out; a rejected one leaves the text in place. */
   onExtract: (url: string, stream: boolean) => boolean;
+  onUploaded: (track: Track) => void;
   onUnauthorized: () => void;
   showToast: (msg: string) => void;
 }
@@ -56,7 +58,7 @@ function isSupportedUrl(value: string): boolean {
   }
 }
 
-export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
+export function UrlInput({ onExtract, onUploaded, onUnauthorized, showToast }: Props) {
   const [value, setValue] = useState("");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<Track[] | null>(null);
@@ -141,17 +143,24 @@ export function UrlInput({ onExtract, onUnauthorized, showToast }: Props) {
         </button>
       </div>
 
-      <label className="url-stream-toggle" title={t("url.streamHint")}>
-        <input
-          type="checkbox"
-          checked={stream}
-          onChange={(e) => {
-            setStream(e.target.checked);
-            saveStreamMode(e.target.checked);
-          }}
+      <div className="url-options">
+        <label className="url-stream-toggle" title={t("url.streamHint")}>
+          <input
+            type="checkbox"
+            checked={stream}
+            onChange={(e) => {
+              setStream(e.target.checked);
+              saveStreamMode(e.target.checked);
+            }}
+          />
+          {t("url.stream")}
+        </label>
+        <UploadForm
+          onUploaded={onUploaded}
+          onUnauthorized={onUnauthorized}
+          showToast={showToast}
         />
-        {t("url.stream")}
-      </label>
+      </div>
 
       {/* The query and the results stay up as tracks are picked: one search
           often yields several worth fetching, and each pick is independent. */}

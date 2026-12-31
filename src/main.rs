@@ -57,6 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/audio/{audio_id}/url", get(handlers::audio_url))
         .route("/api/search", get(handlers::search_youtube))
         .route("/api/tracks", get(handlers::list_tracks))
+        .route("/api/tracks/upload", post(handlers::upload_track))
         .route("/api/tracks/reorder", post(handlers::reorder_track))
         .route(
             "/api/tracks/bulk-delete",

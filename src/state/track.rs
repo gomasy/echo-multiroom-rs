@@ -4,7 +4,8 @@
 use super::download::ExtractSlot;
 use super::matching::{EXACT, best_scored, fold, match_score};
 use super::model::{AudioTrack, ReorderOutcome};
-use super::url::{is_track_id, watch_url};
+use super::upload::track_from_upload;
+use super::url::{is_track_id, is_upload_id, watch_url};
 use super::ytdlp::fetch_metadata;
 use super::{
     AUDIO_EXT, AppState, PendingCommand, REDIS_KEY_TRACKS, REDIS_KEY_TRACKS_ORDER,
@@ -442,6 +443,9 @@ impl AppState {
     /// Re-fetch metadata only via yt-dlp. If the video is deleted or unavailable,
     /// the file can still be played, so return minimal info with the ID as title.
     async fn refetch_track_metadata(&self, video_id: &str, path: &Path) -> AudioTrack {
+        if is_upload_id(video_id) {
+            return track_from_upload(video_id, path, file_mtime_f64(path)).await;
+        }
         let meta = match watch_url(video_id) {
             Some(url) => fetch_metadata(&url, None).await.unwrap_or_else(|e| {
                 tracing::warn!("Metadata refetch failed for {video_id}: {e}");

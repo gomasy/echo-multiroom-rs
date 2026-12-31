@@ -16,7 +16,7 @@ RUN npm run build
 #   - Live relay: HLS/HTTPS input -> AAC copy -> ADTS output (handlers.rs)
 #   - Re-encoding non-AAC live streams: opus/vorbis decode -> AAC encode
 #   - yt-dlp m4a extraction/fixup: mov/matroska input, ipod/mp4 output, aac_adtstoasc
-#   - Sites serving MP3: MP3 in, AAC out
+#   - Uploads and sites serving MP3: common audio formats in, AAC out
 #   - Muxed HLS downloads: h264 parsing, so the stream copy can be written
 FROM alpine:latest AS ffmpeg
 RUN apk add --no-cache build-base pkgconf nasm curl tar openssl-dev zlib-dev
@@ -38,10 +38,10 @@ RUN ./configure \
         # udp is not needed on its own, but tls_openssl.c references ff_udp_*
         # for DTLS support, so it must be enabled to link successfully
         --enable-protocol=file,pipe,tcp,udp,tls,http,https,httpproxy,crypto \
-        --enable-demuxer=hls,mpegts,mov,matroska,aac,mp3 \
-        --enable-decoder=aac,opus,vorbis,mp3,mp3float \
+        --enable-demuxer=hls,mpegts,mov,matroska,aac,mp3,flac,wav,ogg,aiff \
+        --enable-decoder=aac,opus,vorbis,mp3,mp3float,flac,alac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be \
         --enable-encoder=aac \
-        --enable-parser=aac,opus,vorbis,mpegaudio,h264 \
+        --enable-parser=aac,opus,vorbis,mpegaudio,flac,h264 \
         --enable-muxer=adts,ipod,mp4 \
         --enable-bsf=aac_adtstoasc,extract_extradata \
         --enable-filter=aresample,aformat,anull,abuffer,abuffersink \

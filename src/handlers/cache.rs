@@ -35,7 +35,7 @@ pub async fn cleanup_cache(
 /// POST /api/cache/repair
 ///
 /// Start re-downloading every registered track whose cache file is gone, and
-/// say how many.
+/// say how many. Uploads are left out.
 pub async fn repair_cache(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -45,6 +45,7 @@ pub async fn repair_cache(
         .await
         .missing
         .into_iter()
+        .filter(|t| !t.is_upload())
         .map(|t| t.id)
         .collect();
     let total = track_ids.len();

@@ -2,7 +2,7 @@
 //! is sent to clients, and the tokens that tie an AudioPlayer directive back to
 //! the queue entry that produced it. No Redis access lives here.
 
-use super::now_f64;
+use super::{is_upload_id, now_f64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -114,6 +114,16 @@ impl AudioTrack {
     /// Whether playback is served from a cached file.
     pub fn keeps_file(&self) -> bool {
         !self.is_live && !self.streamed
+    }
+
+    /// See [`is_upload_id`].
+    pub fn is_upload(&self) -> bool {
+        is_upload_id(&self.id)
+    }
+
+    /// Whether the cached file can be given up for streaming.
+    pub fn can_release(&self) -> bool {
+        self.keeps_file() && !self.is_upload()
     }
 
     /// The video's title, or its ID when the metadata carries none.

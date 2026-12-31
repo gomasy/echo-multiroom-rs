@@ -6,6 +6,8 @@
 //! user-supplied URL is never handed to yt-dlp as-is, and a cache filename or
 //! an export is enough to find the video again.
 
+use super::time_id;
+
 pub enum UrlKind {
     /// The track ID.
     Video(String),
@@ -14,10 +16,13 @@ pub enum UrlKind {
     Unknown,
 }
 
+const UPLOAD_PREFIX: &str = "upload.";
+
 /// IDs become file names, capped at 255 bytes, and staging adds a suffix.
 const TRACK_ID_MAX_BYTES: usize = 200;
 
-/// The canonical watch URL for a track ID, or None for a malformed ID. This is what validates site IDs.
+/// The canonical watch URL for a track ID, or None for an upload or a malformed
+/// ID. This is what validates site IDs.
 pub(crate) fn watch_url(track_id: &str) -> Option<String> {
     if is_video_id(track_id) {
         return Some(format!("https://www.youtube.com/watch?v={track_id}"));
@@ -67,9 +72,22 @@ pub(crate) fn watch_url(track_id: &str) -> Option<String> {
     }
 }
 
+pub(crate) fn new_upload_id() -> String {
+    format!("{UPLOAD_PREFIX}{}", time_id())
+}
+
+/// Whether the ID names an upload. Its file is the only copy, so it can be
+/// neither fetched again nor streamed.
+pub fn is_upload_id(track_id: &str) -> bool {
+    track_id.len() <= TRACK_ID_MAX_BYTES
+        && track_id
+            .strip_prefix(UPLOAD_PREFIX)
+            .is_some_and(is_alphanumeric)
+}
+
 /// Whether this is an ID the library could hold.
 pub(crate) fn is_track_id(s: &str) -> bool {
-    watch_url(s).is_some()
+    is_upload_id(s) || watch_url(s).is_some()
 }
 
 /// Classify a URL as video, playlist, or unknown. URLs containing both a video
@@ -423,6 +441,8 @@ mod tests {
             "soundcloud.a.b#c",
             "soundcloud.a..b",
             "dailymotion.%(id)s",
+            "upload.",
+            "upload.a/b",
             "other.abc",
             "",
         ] {
@@ -430,5 +450,12 @@ mod tests {
         }
         assert!(!is_track_id(&format!("dailymotion.{}", "x".repeat(300))));
         assert!(is_track_id("dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn an_upload_has_nowhere_to_be_fetched_from() {
+        let id = new_upload_id();
+        assert!(is_track_id(&id));
+        assert_eq!(watch_url(&id), None);
     }
 }

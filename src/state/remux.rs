@@ -10,6 +10,7 @@
 //! finished live stream is not by the time it is downloaded.
 
 use super::ytdlp::{DownloadError, abort_reader, spawn_reader, stderr_snippet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
@@ -122,15 +123,24 @@ async fn stream_copy(
     output: &Path,
     cancel: &CancellationToken,
 ) -> Result<(), DownloadError> {
+    let mut args: Vec<OsString> = vec!["-i".into(), input.into()];
+    // The AAC frames come out byte for byte; only the boxes describing them are
+    // written anew. +faststart puts those boxes at the front, so an Echo can
+    // start playing from its first range request.
+    args.extend(["-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart"].map(Into::into));
+    args.push(output.into());
+    run_ffmpeg(args, cancel).await
+}
+
+/// Run ffmpeg to completion, killing it when `cancel` fires.
+pub(super) async fn run_ffmpeg(
+    args: Vec<OsString>,
+    cancel: &CancellationToken,
+) -> Result<(), DownloadError> {
     DownloadError::check(cancel)?;
     let mut child = Command::new("ffmpeg")
-        .args(["-nostdin", "-loglevel", "error", "-y", "-i"])
-        .arg(input)
-        // The AAC frames come out byte for byte; only the boxes describing them
-        // are written anew. +faststart puts those boxes at the front, so an Echo
-        // can start playing from its first range request.
-        .args(["-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart"])
-        .arg(output)
+        .args(["-nostdin", "-loglevel", "error", "-y"])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

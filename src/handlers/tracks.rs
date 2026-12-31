@@ -91,13 +91,13 @@ pub async fn bulk_delete_tracks(
 /// POST /api/tracks/refresh-metadata
 ///
 /// Re-fetches metadata from their sites for the given tracks in a background
-/// job; the response says how many tracks it will visit.
+/// job; the response says how many tracks it will visit. Uploads are left out.
 pub async fn refresh_tracks_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<TrackIdsRequest>,
 ) -> AppResult<Json<Value>> {
-    let track_ids = req.known_ids(&state).await;
+    let track_ids = req.known_ids_where(&state, |t| !t.is_upload()).await;
     let total = track_ids.len();
     if total > 0 {
         state.start_metadata_refresh(track_ids).await;
@@ -141,13 +141,13 @@ pub async fn download_tracks(
 /// POST /api/tracks/release
 ///
 /// Turns the cached tracks among those given into streamed ones, deleting
-/// their files.
+/// their files. Uploads are left out.
 pub async fn release_tracks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<TrackIdsRequest>,
 ) -> AppResult<Json<Value>> {
-    let track_ids = req.known_ids_where(&state, AudioTrack::keeps_file).await;
+    let track_ids = req.known_ids_where(&state, AudioTrack::can_release).await;
     let released = state.release_downloads(&track_ids).await.len();
     if released > 0 {
         state.broadcast_tracks();

@@ -4,6 +4,7 @@ import {
   exportLibrary,
   fetchCacheStatus,
   importLibrary,
+  isUpload,
   repairCache,
 } from "../api";
 import { reportErrors, withBusy } from "../errors";
@@ -81,6 +82,7 @@ export function LibraryTools({ onUnauthorized, showToast }: Props) {
 
   const orphans = status?.orphans.length ?? 0;
   const missing = status?.missing.length ?? 0;
+  const repairable = status?.missing.filter((track) => !isUpload(track)).length ?? 0;
 
   return (
     <div className="tools-section">
@@ -117,12 +119,12 @@ export function LibraryTools({ onUnauthorized, showToast }: Props) {
             </button>
             <button
               className="btn btn-outline btn-sm"
-              disabled={busy || missing === 0}
+              disabled={busy || repairable === 0}
               onClick={() =>
                 void run(() => repairCache(onUnauthorized), t("tools.repairStarted"))
               }
             >
-              {tFmt("tools.repair", { count: missing })}
+              {tFmt("tools.repair", { count: repairable })}
             </button>
           </div>
 

@@ -4,7 +4,7 @@
 
 use super::model::{AudioTrack, CacheReport, OrphanFile, TrackJson};
 use super::track::{cached_video_ids, mtime_f64};
-use super::{AUDIO_EXT, AppState, now_f64};
+use super::{AUDIO_EXT, AppState, is_upload_id, now_f64};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -34,6 +34,9 @@ impl AppState {
         let mut orphans: Vec<OrphanFile> = files
             .iter()
             .filter(|f| !registered.contains(f.id.as_str()) && f.age_secs > ORPHAN_MIN_AGE_SECS)
+            // Every other file can be downloaded again. An upload cannot, and
+            // it looks unclaimed whenever Redis has lost the library.
+            .filter(|f| !is_upload_id(&f.id))
             .map(|f| OrphanFile {
                 id: f.id.clone(),
                 bytes: f.bytes,
