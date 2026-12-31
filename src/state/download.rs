@@ -12,7 +12,7 @@ use super::ytdlp::{
     spawn_reader, spawn_yt_dlp, stderr_snippet, stop_yt_dlp,
 };
 use super::{
-    AUDIO_EXT, AppState, REDIS_KEY_TRACKS, REDIS_KEY_TRACKS_ORDER, is_upload_id, now_f64, watch_url,
+    AUDIO_EXT, AppState, REDIS_KEY_TRACKS_ORDER, audio_file_name, is_upload_id, now_f64, watch_url,
 };
 use redis::AsyncCommands;
 use std::path::{Path, PathBuf};
@@ -174,22 +174,28 @@ impl AppState {
 
         // Live streams cannot be saved, and a streamed track's CDN URL expires
         // within hours: both are resolved at playback time.
-        let mut published_path = None;
-        let track = if is_live || streamed {
+        let (track, published_path) = if is_live || streamed {
             if is_live {
                 tracing::info!("Live stream detected, skipping download: {}", video_id);
             } else {
                 tracing::info!("Registering for streaming, skipping download: {}", video_id);
             }
-            AudioTrack {
+            // The commit point. The guard is dropped before the Redis call, so
+            // a stalled Redis cannot delay a Stop all.
+            {
+                let _commit_guard = self.download_cancel.lock().await;
+                DownloadError::check(cancel)?;
+            }
+            let track = AudioTrack {
                 streamed,
                 ..AudioTrack::from_meta(video_id, &meta, now_f64(), String::new())
-            }
+            };
+            (track, None)
         } else {
-            let output_path = self.cache_dir.join(format!("{video_id}.{AUDIO_EXT}"));
+            let output_path = self.cache_dir.join(audio_file_name(video_id));
             let output_str = output_path.to_string_lossy().to_string();
             let staging_dir = self.create_staging_dir(video_id).await?;
-            let staged_path = staging_dir.join(format!("{video_id}.{AUDIO_EXT}"));
+            let staged_path = staging_dir.join(audio_file_name(video_id));
 
             tracing::info!("Downloading: {}", title);
             // `?` here would leak the staging directory.
@@ -203,17 +209,11 @@ impl AppState {
             .await;
             remove_staging_dir(&staging_dir).await;
             published?;
-            published_path = Some(output_path);
 
-            AudioTrack::from_meta(video_id, &meta, now_f64(), output_str)
+            let track = AudioTrack::from_meta(video_id, &meta, now_f64(), output_str);
+            (track, Some(output_path))
         };
 
-        if published_path.is_none() {
-            // The commit point. The guard is dropped before the Redis call, so
-            // a stalled Redis cannot delay a Stop all.
-            let _commit_guard = self.download_cancel.lock().await;
-            DownloadError::check(cancel)?;
-        }
         self.register_track(&track, published_path.as_deref(), slot)
             .await?;
         tracing::info!("Ready: {} ({}s)", track.title, track.duration);
@@ -228,31 +228,14 @@ impl AppState {
         slot: &ExtractSlot,
     ) -> Result<(), DownloadError> {
         let video_id = &track.id;
-        // Registration makes the track visible, so a failure here has to
-        // surface rather than report a phantom success.
-        let json_str = match track.to_redis_json() {
-            Ok(json) => json,
-            Err(e) => {
-                if let Some(path) = published_path {
-                    let _ = tokio::fs::remove_file(path).await;
-                }
-                return Err(DownloadError::Failed(format!(
-                    "Failed to serialize track: {e}"
-                )));
-            }
-        };
-        // The track is committed from here. Redis may have applied HSET even if
-        // the response was lost, so a published file is left in place: a
-        // registered track must never point at a missing cache, and the cache
-        // scanner can recover it if the HSET truly failed.
-        let mut conn = self.redis.clone();
-        conn.hset::<_, _, _, ()>(REDIS_KEY_TRACKS, video_id, json_str)
-            .await
-            .map_err(|e| DownloadError::Failed(format!("Failed to register track: {e}")))?;
+        // On an error the published file stays: Redis may have applied the
+        // write even if the response was lost.
+        self.write_track(track).await?;
         // LREM first, as a re-fetched track is already listed. Order is
         // cosmetic, so failures are only logged.
         {
             let _guard = self.order_lock.lock().await;
+            let mut conn = self.redis.clone();
             warn_redis!(
                 "removing {video_id} from track order",
                 conn.lrem(REDIS_KEY_TRACKS_ORDER, 0, video_id).await
@@ -372,7 +355,7 @@ impl AppState {
 
     /// Turn cached tracks into streamed ones, deleting their files, and return
     /// how many changed. A track being worked on is skipped.
-    pub async fn release_downloads(&self, video_ids: &[String]) -> Vec<AudioTrack> {
+    pub async fn release_downloads(&self, video_ids: &[String]) -> usize {
         let mut released = Vec::new();
         for video_id in video_ids {
             let slot = self.extract_slot(video_id).await;
@@ -386,7 +369,7 @@ impl AppState {
             released.extend(track);
         }
         self.refresh_current_tracks(&released).await;
-        released
+        released.len()
     }
 
     async fn release_download_locked(
@@ -426,13 +409,7 @@ impl AppState {
         track: &AudioTrack,
         slot: &ExtractSlot,
     ) -> Result<(), DownloadError> {
-        let json_str = track
-            .to_redis_json()
-            .map_err(|e| DownloadError::Failed(format!("Failed to serialize track: {e}")))?;
-        let mut conn = self.redis.clone();
-        conn.hset::<_, _, _, ()>(REDIS_KEY_TRACKS, &track.id, json_str)
-            .await
-            .map_err(|e| DownloadError::Failed(format!("Failed to update track: {e}")))?;
+        self.write_track(track).await?;
         if slot.is_deleted() {
             self.discard_registration(&track.id, None).await;
             return Err(DownloadError::Cancelled);

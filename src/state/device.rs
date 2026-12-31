@@ -347,21 +347,14 @@ impl AppState {
 
     pub async fn push_queue(&self, device_id: &str, track_id: &str) -> WriteOutcome {
         let mut conn = self.redis.clone();
-        match PUSH_QUEUE_SCRIPT
+        let result = PUSH_QUEUE_SCRIPT
             .key(REDIS_KEY_DEVICES)
             .key(queue_key(device_id))
             .arg(device_id)
             .arg(new_token(track_id))
-            .invoke_async::<i64>(&mut conn)
-            .await
-        {
-            Ok(1) => WriteOutcome::Written,
-            Ok(_) => WriteOutcome::Gone,
-            Err(e) => {
-                tracing::warn!("Redis error pushing queue for {device_id}: {e}");
-                WriteOutcome::Failed
-            }
-        }
+            .invoke_async(&mut conn)
+            .await;
+        WriteOutcome::from_script("pushing queue", device_id, result)
     }
 
     /// The front of the queue as (entry, track). Entries whose track is

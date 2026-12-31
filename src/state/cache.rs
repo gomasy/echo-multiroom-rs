@@ -3,7 +3,7 @@
 
 use super::model::{AudioTrack, CacheReport, OrphanFile, TrackJson};
 use super::track::{cached_video_ids, mtime_f64};
-use super::{AUDIO_EXT, AppState, is_upload_id, now_f64};
+use super::{AppState, audio_file_name, is_upload_id, now_f64};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -59,7 +59,7 @@ impl AppState {
         let mut removed = 0;
         let mut freed = 0;
         for orphan in orphans {
-            let path = self.cache_dir.join(format!("{}.{AUDIO_EXT}", orphan.id));
+            let path = self.cache_dir.join(audio_file_name(&orphan.id));
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => {
                     removed += 1;

@@ -50,7 +50,11 @@ impl AppState {
             .map(|t| t.id.clone())
             .filter(|id| is_track_id(id))
             .collect();
-        let restored = self.restore_order(&order).await;
+        // What this server has that the document does not mention is kept.
+        let restored = self
+            .rewrite_track_order(|current| merged_order(&order, current))
+            .await
+            .unwrap_or(0);
 
         // The exported scope ID belongs to the exporting server.
         let scope = doc
@@ -121,15 +125,6 @@ impl AppState {
             mapping.insert(entry.playlist.id.clone(), local_id);
         }
         mapping
-    }
-
-    /// Replace the library order with the imported one, keeping anything this
-    /// server has that the document does not mention. Returns how many ids the
-    /// restored order names.
-    async fn restore_order(&self, imported: &[String]) -> usize {
-        self.rewrite_track_order(|current| merged_order(imported, current))
-            .await
-            .unwrap_or(0)
     }
 }
 

@@ -296,6 +296,20 @@ pub enum WriteOutcome {
     Failed,
 }
 
+impl WriteOutcome {
+    /// Read a guarded script's reply: 1 when written, 0 when the target is gone.
+    pub(crate) fn from_script(what: &str, target: &str, result: redis::RedisResult<i64>) -> Self {
+        match result {
+            Ok(0) => Self::Gone,
+            Ok(_) => Self::Written,
+            Err(e) => {
+                tracing::warn!("Redis error {what} for {target}: {e}");
+                Self::Failed
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceState {
     pub device_id: String,

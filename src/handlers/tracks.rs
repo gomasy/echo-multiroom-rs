@@ -141,7 +141,7 @@ pub async fn release_tracks(
     Json(req): Json<TrackIdsRequest>,
 ) -> AppResult<Json<Value>> {
     let track_ids = req.known_ids_where(&state, AudioTrack::can_release).await;
-    let released = state.release_downloads(&track_ids).await.len();
+    let released = state.release_downloads(&track_ids).await;
     if released > 0 {
         state.broadcast_tracks();
         state.broadcast_devices().await;

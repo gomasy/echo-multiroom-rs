@@ -14,13 +14,10 @@ pub(super) fn end_session() -> Value {
 }
 
 pub(super) fn speech(text: &str, end_session: bool) -> Value {
-    alexa_response(json!({
-        "outputSpeech": {
-            "type": "PlainText",
-            "text": text
-        },
-        "shouldEndSession": end_session
-    }))
+    with_speech(
+        alexa_response(json!({ "shouldEndSession": end_session })),
+        text,
+    )
 }
 
 /// Alexa speaks first and starts the audio after.

@@ -170,7 +170,10 @@ impl AppState {
     }
 
     async fn write_playlist(&self, playlist: &Playlist) -> Result<(), PlaylistNameError> {
-        let json_str = serialize_playlist(playlist).ok_or(PlaylistNameError::Failed)?;
+        let json_str = serde_json::to_string(playlist).map_err(|e| {
+            tracing::warn!("Failed to serialize playlist {}: {e}", playlist.id);
+            PlaylistNameError::Failed
+        })?;
         let mut conn = self.redis.clone();
         conn.hset::<_, _, _, ()>(REDIS_KEY_PLAYLISTS, &playlist.id, json_str)
             .await
@@ -350,14 +353,8 @@ impl AppState {
         for track_id in track_ids {
             invocation.arg(*track_id);
         }
-        match invocation.invoke_async::<i64>(&mut conn).await {
-            Ok(1) => WriteOutcome::Written,
-            Ok(_) => WriteOutcome::Gone,
-            Err(e) => {
-                tracing::warn!("Redis error adding tracks to playlist {playlist_id}: {e}");
-                WriteOutcome::Failed
-            }
-        }
+        let result = invocation.invoke_async(&mut conn).await;
+        WriteOutcome::from_script("adding tracks to playlist", playlist_id, result)
     }
 
     /// Returns false if not found.
@@ -723,12 +720,6 @@ fn unheld_ids(listed: Vec<String>, held: &HashSet<String>, limit: usize) -> Vec<
 fn valid_playlist_name(name: &str) -> Option<&str> {
     let name = name.trim();
     (!name.is_empty() && name.chars().count() <= PLAYLIST_NAME_MAX_CHARS).then_some(name)
-}
-
-fn serialize_playlist(playlist: &Playlist) -> Option<String> {
-    serde_json::to_string(playlist)
-        .inspect_err(|e| tracing::warn!("Failed to serialize playlist {}: {e}", playlist.id))
-        .ok()
 }
 
 fn new_playlist_id() -> String {

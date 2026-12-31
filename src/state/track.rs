@@ -73,6 +73,16 @@ impl AppState {
         Some(slot)
     }
 
+    pub(super) async fn write_track(&self, track: &AudioTrack) -> Result<(), String> {
+        let json_str = track
+            .to_redis_json()
+            .map_err(|e| format!("Failed to serialize track: {e}"))?;
+        let mut conn = self.redis.clone();
+        conn.hset(REDIS_KEY_TRACKS, &track.id, json_str)
+            .await
+            .map_err(|e| format!("Failed to store track: {e}"))
+    }
+
     /// File first: if the HDEL empties the tracks key,
     /// restore_tracks_if_missing would rebuild the track from a surviving file.
     pub(super) async fn delete_track_registration(&self, id: &str, file: Option<&Path>) {
@@ -101,11 +111,11 @@ impl AppState {
             }
         }
         let mut conn = self.redis.clone();
-        if let Err(e) = pipe.query_async::<()>(&mut conn).await {
-            // The pipeline fails as a whole, so the count is reported rather
-            // than one id.
-            tracing::warn!("Redis error unlinking {} deleted track(s): {e}", ids.len());
-        }
+        let count = ids.len();
+        warn_redis!(
+            "unlinking {count} deleted track(s)",
+            pipe.query_async(&mut conn).await
+        );
     }
 
     async fn clear_pending_referencing(&self, ids: &HashSet<&str>) {
@@ -132,10 +142,11 @@ impl AppState {
                 cleared += 1;
             }
         }
-        if cleared > 0
-            && let Err(e) = pipe.query_async::<()>(&mut conn).await
-        {
-            tracing::warn!("Redis error clearing {cleared} pending command(s): {e}");
+        if cleared > 0 {
+            warn_redis!(
+                "clearing {cleared} pending command(s)",
+                pipe.query_async(&mut conn).await
+            );
         }
     }
 
@@ -181,9 +192,10 @@ impl AppState {
         }
         if stale > 0 {
             let mut conn = self.redis.clone();
-            if let Err(e) = pipe.query_async::<()>(&mut conn).await {
-                tracing::warn!("Redis error removing {stale} stale queue entry/entries: {e}");
-            }
+            warn_redis!(
+                "removing {stale} stale queue entry/entries",
+                pipe.query_async(&mut conn).await
+            );
         }
 
         for mut dev in devices.into_values() {

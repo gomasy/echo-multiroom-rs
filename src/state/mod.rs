@@ -86,6 +86,10 @@ const REDIS_QUEUE_PREFIX: &str = "multiroom:queue";
 pub(crate) const AUDIO_EXT: &str = "m4a";
 pub const AUDIO_MIME: &str = "audio/mp4";
 
+fn audio_file_name(track_id: &str) -> String {
+    format!("{track_id}.{AUDIO_EXT}")
+}
+
 /// Log a failed Redis command. A macro, as `fmt::Arguments` held across the
 /// await would not be `Send`.
 macro_rules! warn_redis {
