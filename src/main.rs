@@ -24,9 +24,13 @@ use axum::routing::{delete, get, patch, post};
 use state::AppState;
 use std::net::SocketAddr;
 use std::process;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// An export of a large library outgrows axum's 2 MB default.
 const IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// A live relay never ends by itself, so open responses are not waited for longer.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -166,10 +170,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("Listening on {}", addr);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
+    let shutdown = CancellationToken::new();
+    let server =
+        axum::serve(listener, app).with_graceful_shutdown(shutdown.clone().cancelled_owned());
+    tokio::select! {
+        result = server => result?,
+        () = async {
+            shutdown_signal().await;
+            shutdown.cancel();
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => tracing::warn!("Closing connections still open"),
+    }
     Ok(())
 }
 
