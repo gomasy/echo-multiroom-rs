@@ -222,7 +222,7 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 ## Usage
 
 1. Open `http://localhost:8888`
-2. Paste a video URL (auto-extracted on paste; see [Supported Sites](#supported-sites)), or type keywords and press 検索 to search YouTube and pick a result. 「音声ファイルを追加」 registers a file of your own instead. A YouTube playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
+2. Paste a video URL (auto-extracted on paste; see [Supported Sites](#supported-sites)), or type keywords and press 検索 to search YouTube and pick a result. 「音声・動画ファイルを追加」 registers a file of your own instead. A YouTube playlist URL (`playlist?list=...`) bulk-imports its videos. The box clears as soon as the request is sent, so URLs can be queued back to back — every accepted request appears in the progress list, which lives on the server and survives a reload. Tick 「ストリーミング（ダウンロードしない）」 below the box to add videos without downloading them (see [Streaming Mode](#streaming-mode))
 3. Say **「アレクサ、マルチルーム プレーヤーを開いて」** to each Echo
 4. Select devices in the Web UI and click play, then say the phrase again on each Echo to start playback
 5. Optionally pick a playback mode (off / loop / repeat one / shuffle) to auto-play the next track, and narrow the scope to a playlist with 再生範囲
@@ -283,12 +283,14 @@ Only listed hosts are accepted, and what was typed never reaches yt-dlp: a URL i
 
 ### Uploaded Files
 
-「音声ファイルを追加」 sends a file to `POST /api/tracks/upload`, with a title and artist if given; a blank title falls back to the file's own tag, then its name. MP4/M4A, MP3, FLAC, WAV, Ogg, WebM/Matroska, AAC and AIFF are read. AAC at 44.1 or 48 kHz with up to two channels is copied and anything else is encoded to 192 kbps AAC, and the result is served like any cached track. The limit is 1 GiB; a reverse proxy in front may set a lower one (nginx's `client_max_body_size` defaults to 1 MB).
+「音声・動画ファイルを追加」 sends a file to `POST /api/tracks/upload`, with a title and artist if given; a blank title falls back to the file's own tag, then its name. MP4/M4A, MP3, FLAC, WAV, Ogg, WebM/Matroska, AAC and AIFF are read. AAC at 44.1 or 48 kHz with up to two channels is copied and anything else is encoded to 192 kbps AAC, and the result is served like any cached track. The limit is 1 GiB; a reverse proxy in front may set a lower one (nginx's `client_max_body_size` defaults to 1 MB).
+
+A video keeps only its audio, plus a thumbnail taken from a frame about a tenth of the way in. The thumbnail is a 160-pixel square JPEG of a few kilobytes, stored in the track itself as a `data:` URL. A video ffmpeg cannot decode is added without one; cover art in an audio file is not used.
 
 The converted file in `audio_cache/` is the only copy, which changes a few things:
 
 - Uploads are left out of 「メタデータ更新」, 「ストリーミング化」, 「欠損を再取得」 and the orphan cleanup
-- Title and artist are also written into the file's tags, so a library rebuilt after losing Redis gets them back
+- Title, artist and thumbnail are also written into the file's tags, so a library rebuilt after losing Redis gets them back
 - A library export carries the entry but not the audio. To move uploads to another server, copy `audio_cache/upload.*.m4a` across as well and back them up yourself
 
 ### Download Progress

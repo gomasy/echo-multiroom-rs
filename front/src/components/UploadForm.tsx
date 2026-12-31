@@ -33,7 +33,7 @@ export function UploadForm({ onUploaded, onUnauthorized, showToast }: Props) {
         {t("upload.pick")}
         <input
           type="file"
-          accept="audio/*,.m4a,.mp3,.flac,.wav,.ogg,.opus,.aac,.aiff,.mka,.webm,.mp4"
+          accept="audio/*,.m4a,.mp3,.flac,.wav,.ogg,.opus,.aac,.aiff,.mka,.webm,.mp4,.m4v,.mov,.mkv"
           onChange={(e) => {
             setFile(e.target.files?.[0] ?? null);
             setTitle("");

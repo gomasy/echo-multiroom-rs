@@ -1,14 +1,16 @@
-//! Registering an uploaded audio file as a track.
+//! Registering an uploaded audio or video file as a track.
 //!
 //! ffmpeg may only read plain containers and local files: a playlist dressed up
-//! as an MP3 could make it open other files or URLs. Title and artist are
-//! written back as tags, to be recovered from if Redis is lost.
+//! as an MP3 could make it open other files or URLs. Title, artist and
+//! thumbnail are written back as tags, to be recovered from if Redis is lost.
 
 use super::model::AudioTrack;
 use super::remux::run_ffmpeg;
 use super::url::new_upload_id;
 use super::ytdlp::DownloadError;
 use super::{AppState, audio_file_name, now_f64};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -22,6 +24,14 @@ const INPUT_LIMITS: [&str; 4] = [
     "mov,matroska,mp3,flac,wav,ogg,aac,aiff",
 ];
 const TEXT_MAX_CHARS: usize = 200;
+
+/// Inlined, as an `<img>` cannot send the API token.
+const THUMBNAIL_PREFIX: &str = "data:image/jpeg;base64,";
+/// Scaled before `thumbnail`, which buffers its frames and skips black ones.
+const THUMBNAIL_FILTER: &str =
+    "crop='min(iw,ih)':'min(iw,ih)',scale=160:160:out_range=full,format=yuv420p,thumbnail=5";
+/// Passed to ffmpeg as one argument, which Linux caps at 128 KiB.
+const THUMBNAIL_MAX_BYTES: usize = 48 * 1024;
 
 /// The staging directory is removed on drop, so a disconnect leaves nothing
 /// behind.
@@ -76,6 +86,12 @@ impl AppState {
         let work = self.under_extract_slot(&upload.id, cancel, async |slot| {
             self.set_download_percent(&upload.id, 100.0).await;
 
+            let thumbnail = if probed.has_video {
+                video_thumbnail(&upload, probed.duration, cancel).await
+            } else {
+                String::new()
+            };
+
             let file_name = audio_file_name(&upload.id);
             let staged = upload.dir.join(&file_name);
             let args = convert_args(
@@ -83,6 +99,7 @@ impl AppState {
                 &staged,
                 &title,
                 &channel,
+                &thumbnail,
                 probed.copyable,
             );
             run_ffmpeg(args, cancel)
@@ -99,6 +116,7 @@ impl AppState {
             let track = AudioTrack {
                 title: title.clone(),
                 channel,
+                thumbnail,
                 duration,
                 ..AudioTrack::from_meta(
                     &upload.id,
@@ -119,6 +137,7 @@ pub(super) async fn track_from_upload(id: &str, path: &Path, created_at: f64) ->
     AudioTrack {
         title: probed.title.unwrap_or_else(|| id.to_string()),
         channel: probed.artist.unwrap_or_default(),
+        thumbnail: probed.thumbnail.unwrap_or_default(),
         duration: probed.duration,
         ..AudioTrack::from_meta(
             id,
@@ -127,6 +146,52 @@ pub(super) async fn track_from_upload(id: &str, path: &Path, created_at: f64) ->
             path.to_string_lossy().to_string(),
         )
     }
+}
+
+/// A frame from a tenth of the way in, past any opening titles, else the first.
+/// Empty on failure, as the audio is still usable.
+async fn video_thumbnail(
+    upload: &StagedUpload,
+    duration: u64,
+    cancel: &CancellationToken,
+) -> String {
+    let mut result = grab_frame(upload, duration / 10, cancel).await;
+    if result.is_err() && duration >= 10 {
+        result = grab_frame(upload, 0, cancel).await;
+    }
+    result
+        .inspect_err(|e| tracing::warn!("No thumbnail for {}: {e}", upload.id))
+        .unwrap_or_default()
+}
+
+async fn grab_frame(
+    upload: &StagedUpload,
+    start_secs: u64,
+    cancel: &CancellationToken,
+) -> Result<String, DownloadError> {
+    let output = upload.dir.join("thumbnail.jpg");
+    let args = thumbnail_args(&upload.source_path(), &output, start_secs);
+    run_ffmpeg(args, cancel).await?;
+    // ffmpeg can succeed without decoding a frame.
+    let jpeg = tokio::fs::read(&output)
+        .await
+        .map_err(|e| format!("Failed to read the frame: {e}"))?;
+    if jpeg.is_empty() || jpeg.len() > THUMBNAIL_MAX_BYTES {
+        return Err(format!("Unusable frame of {} bytes", jpeg.len()).into());
+    }
+    Ok(format!("{THUMBNAIL_PREFIX}{}", STANDARD.encode(jpeg)))
+}
+
+fn thumbnail_args(source: &Path, output: &Path, start_secs: u64) -> Vec<OsString> {
+    let mut args: Vec<OsString> = INPUT_LIMITS.map(Into::into).to_vec();
+    // Decoding keyframes alone is far cheaper.
+    args.extend(["-skip_frame", "nokey", "-noaccurate_seek", "-ss"].map(Into::into));
+    args.extend([start_secs.to_string().into(), "-i".into(), source.into()]);
+    // "V" leaves out cover art.
+    args.extend(["-map", "0:V:0", "-vf", THUMBNAIL_FILTER].map(Into::into));
+    args.extend(["-frames:v", "1", "-update", "1", "-q:v", "4"].map(Into::into));
+    args.push(output.into());
+    args
 }
 
 /// The title typed, else the file's own tag, else its name.
@@ -155,6 +220,7 @@ fn convert_args(
     output: &Path,
     title: &str,
     channel: &str,
+    thumbnail: &str,
     copy: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = INPUT_LIMITS.map(Into::into).to_vec();
@@ -172,6 +238,7 @@ fn convert_args(
     );
     args.extend(["-metadata".into(), format!("title={title}").into()]);
     args.extend(["-metadata".into(), format!("artist={channel}").into()]);
+    args.extend(["-metadata".into(), format!("comment={thumbnail}").into()]);
     let codec: &[&str] = if copy {
         &["-c:a", "copy"]
     } else {
@@ -196,16 +263,21 @@ pub struct Probed {
     duration: u64,
     title: Option<String>,
     artist: Option<String>,
+    /// Cover art does not count.
+    has_video: bool,
+    /// As written by [`convert_args`].
+    thumbnail: Option<String>,
 }
 
 async fn probe(path: &Path) -> Option<Probed> {
     let output = tokio::process::Command::new("ffprobe")
         .args(["-v", "error"])
         .args(INPUT_LIMITS)
-        .args(["-select_streams", "a:0", "-show_entries"])
+        .arg("-show_entries")
         .arg(
-            "stream=codec_name,sample_rate,channels:stream_tags=title,artist\
-             :format=duration:format_tags=title,artist",
+            "stream=codec_type,codec_name,sample_rate,channels\
+             :stream_disposition=attached_pic:stream_tags=title,artist\
+             :format=duration:format_tags=title,artist,comment",
         )
         .args(["-of", "json"])
         .arg(path)
@@ -219,7 +291,8 @@ async fn probe(path: &Path) -> Option<Probed> {
 }
 
 fn parse_probe(v: &Value) -> Option<Probed> {
-    let stream = v["streams"].get(0)?;
+    let streams = v["streams"].as_array()?;
+    let stream = streams.iter().find(|s| s["codec_type"] == "audio")?;
     // Ogg keeps its tags on the stream, and the case of a key varies by format.
     let tag = |name: &str| {
         [&v["format"]["tags"], &stream["tags"]]
@@ -227,7 +300,7 @@ fn parse_probe(v: &Value) -> Option<Probed> {
             .filter_map(Value::as_object)
             .flatten()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .and_then(|(_, value)| clean(value.as_str()))
+            .and_then(|(_, value)| value.as_str())
     };
     Some(Probed {
         copyable: stream["codec_name"] == "aac"
@@ -237,8 +310,14 @@ fn parse_probe(v: &Value) -> Option<Probed> {
             .as_str()
             .and_then(|d| d.parse::<f64>().ok())
             .map_or(0, |d| d as u64),
-        title: tag("title"),
-        artist: tag("artist"),
+        title: clean(tag("title")),
+        artist: clean(tag("artist")),
+        has_video: streams
+            .iter()
+            .any(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1),
+        thumbnail: tag("comment")
+            .filter(|c| c.starts_with(THUMBNAIL_PREFIX))
+            .map(str::to_string),
     })
 }
 
@@ -250,7 +329,7 @@ mod tests {
     #[test]
     fn tags_are_read_from_wherever_the_format_keeps_them() {
         let probed = parse_probe(&json!({
-            "streams": [{ "codec_name": "vorbis", "tags": { "ARTIST": "A" } }],
+            "streams": [{ "codec_type": "audio", "codec_name": "vorbis", "tags": { "ARTIST": "A" } }],
             "format": { "duration": "61.9", "tags": { "title": " T\n" } },
         }));
         assert_eq!(
@@ -260,6 +339,8 @@ mod tests {
                 duration: 61,
                 title: Some("T".into()),
                 artist: Some("A".into()),
+                has_video: false,
+                thumbnail: None,
             })
         );
         assert_eq!(parse_probe(&json!({ "streams": [] })), None);
@@ -273,10 +354,45 @@ mod tests {
             ("aac", "48000", 6, false),
             ("mp3", "44100", 2, false),
         ] {
-            let stream = json!({ "codec_name": codec, "sample_rate": rate, "channels": channels });
+            let stream = json!({
+                "codec_type": "audio",
+                "codec_name": codec,
+                "sample_rate": rate,
+                "channels": channels,
+            });
             let probed = parse_probe(&json!({ "streams": [stream] })).unwrap();
             assert_eq!(probed.copyable, copyable, "{codec} {rate} {channels}");
         }
+    }
+
+    #[test]
+    fn only_a_real_video_stream_counts_as_video() {
+        let has_video = |attached_pic: u8| {
+            let video = json!({
+                "codec_type": "video",
+                "disposition": { "attached_pic": attached_pic },
+            });
+            let audio = json!({ "codec_type": "audio", "codec_name": "aac" });
+            parse_probe(&json!({ "streams": [video, audio] })).map(|p| p.has_video)
+        };
+        assert_eq!(has_video(0), Some(true));
+        assert_eq!(has_video(1), Some(false));
+        let silent = json!({ "streams": [{ "codec_type": "video" }] });
+        assert_eq!(parse_probe(&silent), None);
+    }
+
+    #[test]
+    fn only_our_own_comment_is_read_back_as_a_thumbnail() {
+        let thumbnail = |comment: &str| {
+            parse_probe(&json!({
+                "streams": [{ "codec_type": "audio" }],
+                "format": { "tags": { "comment": comment } },
+            }))
+            .and_then(|p| p.thumbnail)
+        };
+        let ours = format!("{THUMBNAIL_PREFIX}{}", "A".repeat(TEXT_MAX_CHARS * 2));
+        assert_eq!(thumbnail(&ours), Some(ours.clone()));
+        assert_eq!(thumbnail("https://example.com/a.jpg"), None);
     }
 
     #[test]
