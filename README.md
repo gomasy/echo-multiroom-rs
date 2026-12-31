@@ -29,6 +29,7 @@ echo-multiroom-rs/
 │   │   ├── mod.rs              # AppState itself; re-exports the module API
 │   │   ├── model.rs            # Wire/storage types and AudioPlayer tokens
 │   │   ├── track.rs            # Audio library: registration, ordering, selection
+│   │   ├── migrate.rs          # Renaming Redis keys from the former project name
 │   │   ├── matching.rs         # Ranking stored text against a spoken phrase
 │   │   ├── device.rs           # Per-device state, pending commands, queues
 │   │   ├── playback.rs         # Playback mode & sleep timer
@@ -121,7 +122,7 @@ Setting `API_TOKEN` protects the API with a Bearer token:
 - `/alexa` is exempt from Bearer auth — every request to it is instead verified as genuinely coming from Alexa (certificate chain validation, body signature, timestamp freshness), whether or not `API_TOKEN` is set. This means you cannot `curl` it manually.
 - Setting `ALEXA_SKILL_ID` additionally requires each request to name your skill. Signature verification only proves a request came from Amazon, so without this anyone who learns your URL can drive your devices from a skill of their own.
 
-Without `API_TOKEN`, no Bearer authentication is required — but the audio endpoints above still demand a valid signature. Their key is then generated at first start and kept in Redis (`youtube:stream_secret`), so URLs stay valid across restarts and across instances sharing one Redis; delete the key to invalidate every URL already issued. With `API_TOKEN` set, the token itself is the key — changing it invalidates the URLs already issued.
+Without `API_TOKEN`, no Bearer authentication is required — but the audio endpoints above still demand a valid signature. Their key is then generated at first start and kept in Redis (`multiroom:stream_secret`), so URLs stay valid across restarts and across instances sharing one Redis; delete the key to invalidate every URL already issued. With `API_TOKEN` set, the token itself is the key — changing it invalidates the URLs already issued.
 
 This matters when the server sits behind a reverse proxy that authenticates the Web UI itself: those endpoints have to be excluded from it for an Echo to reach them, and the signature is what keeps the exclusion from being an open door. It is not a substitute for `API_TOKEN` on an otherwise exposed server — `/api/audio/{id}/url` mints signed URLs, and without a token nothing stops anyone from asking it.
 
@@ -205,6 +206,7 @@ When upgrading from an older version, re-paste and rebuild the model — `AMAZON
 
 The project was called `youtube-multiroom` up to v1.9. Data carries over: keep the same Redis, and keep `audio_cache/` where it is, since each track records its file's absolute path. What changes:
 
+- Redis keys move from `youtube:*` to `multiroom:*` on first start. Stop the old version first, as it would keep writing to the old names; going back to it means renaming the keys back, so take a Redis backup if you may want to
 - The binary, release archive and container image are now `echo-multiroom` (`ghcr.io/gomasy/echo-multiroom-rs`): update unit files and `docker run` commands
 - The invocation name is now 「マルチルーム プレーヤー」 / "multi room player": re-paste and rebuild the interaction model. Until then the old phrase keeps working, while the Web UI shows the new one
 
@@ -238,20 +240,22 @@ An install keeps the manifest and its icons on the device and re-fetches them la
 ```
     AppState (Arc)
     ├── redis: ConnectionManager           # all persistent state
-    │    ├── youtube:tracks                # track metadata (hash)
-    │    ├── youtube:tracks_order          # track display/playback order (list)
-    │    ├── youtube:devices               # Echo device states (hash)
-    │    ├── youtube:playback_mode         # auto-play mode ("off" | "loop" | "repeat_one" | "shuffle")
-    │    ├── youtube:playlists             # named playlist metadata (hash)
-    │    ├── youtube:playlist:{id}         # playlist track ids in order (list)
-    │    ├── youtube:playlist_seen:{id}    # videos an import or sync already added (set)
-    │    ├── youtube:active_playlist       # loop/shuffle selection scope (playlist id)
-    │    ├── youtube:sleep_timer           # sleep timer expiry (UNIX seconds, with TTL)
-    │    ├── youtube:pending:{device_id}   # queued play command (10 min TTL)
-    │    └── youtube:queue:{device_id}     # play-next queue (list of unique entries)
+    │    ├── multiroom:tracks              # track metadata (hash)
+    │    ├── multiroom:tracks_order        # track display/playback order (list)
+    │    ├── multiroom:devices             # Echo device states (hash)
+    │    ├── multiroom:playback_mode       # auto-play mode ("off" | "loop" | "repeat_one" | "shuffle")
+    │    ├── multiroom:playlists           # named playlist metadata (hash)
+    │    ├── multiroom:playlist:{id}       # playlist track ids in order (list)
+    │    ├── multiroom:playlist_seen:{id}  # videos an import or sync already added (set)
+    │    ├── multiroom:active_playlist     # loop/shuffle selection scope (playlist id)
+    │    ├── multiroom:sleep_timer         # sleep timer expiry (UNIX seconds, with TTL)
+    │    ├── multiroom:pending:{device_id} # queued play command (10 min TTL)
+    │    └── multiroom:queue:{device_id}   # play-next queue (list of unique entries)
     ├── downloads: Mutex<HashMap>          # in-memory download progress
     └── tx: broadcast::Sender              # real-time sync
 ```
+
+Keys used to start with `youtube:`. Any such key is renamed at startup, before anything else reads Redis; TTLs are kept, keys this application never used are left alone, and one whose new name is already taken stays where it is with a warning. If the migration fails the server does not start, since running would create a second library beside the old one. The next start picks up where it stopped.
 
 All state lives in Redis, so tracks, devices and queued play commands survive restarts. Pending play commands carry a native Redis TTL (10 minutes) and are consumed atomically via `GETDEL`.
 
@@ -279,7 +283,7 @@ What describes the local copy rather than the video is preserved: the cached fil
 
 ### Track Ordering
 
-Tracks are listed and auto-played in a user-defined order persisted in `youtube:tracks_order`. Rows can be rearranged by dragging the grip handle (mouse and touch, via Pointer Events). Reordering works across pages: hovering a pagination button mid-drag auto-flips pages (one per 650 ms). Newly extracted tracks go to the top; tracks absent from the order list are appended newest-first.
+Tracks are listed and auto-played in a user-defined order persisted in `multiroom:tracks_order`. Rows can be rearranged by dragging the grip handle (mouse and touch, via Pointer Events). Reordering works across pages: hovering a pagination button mid-drag auto-flips pages (one per 650 ms). Newly extracted tracks go to the top; tracks absent from the order list are appended newest-first.
 
 The list may also name ids no track answers to — what an import leaves for videos that have not arrived yet. Listing skips them, so they are invisible until the video is downloaded, at which point it takes the place they were holding.
 
@@ -322,13 +326,13 @@ What happens when a track ends is set by a global playback mode, persisted in Re
 - `repeat_one` — play the current track again
 - `shuffle` — continue with a random track other than the current one
 
-On `AudioPlayer.PlaybackNearlyFinished` the server picks the next track and enqueues it via an `ENQUEUE` directive. The selection scope defaults to the whole library and can be narrowed to a playlist with 再生範囲 (persisted in `youtube:active_playlist`). A deleted scope falls back to the whole library; an empty one stops auto-play.
+On `AudioPlayer.PlaybackNearlyFinished` the server picks the next track and enqueues it via an `ENQUEUE` directive. The selection scope defaults to the whole library and can be narrowed to a playlist with 再生範囲 (persisted in `multiroom:active_playlist`). A deleted scope falls back to the whole library; an empty one stops auto-play.
 
 ### Playlists
 
-Tracks can be organized into named playlists, created from the Web UI or by an import. Putting a track in a playlist moves it there: the library view lists only the tracks no playlist holds, so `GET /api/tracks` without `playlist` leaves the filed ones out. Removing a track from its playlist, or deleting the playlist, puts it back in the library view exactly where it was — its registration and its place in the library order never changed. The 「ライブラリ全体」 playback scope, playing a track by name and the library export still cover every track, filed or not. Names are unique: creating or renaming to a name another playlist already has is rejected with `409 Conflict`. A playlist stores an ordered list of track ids in `youtube:playlist:{id}` and shares the library's files, so adding or removing entries never touches the cache. Playlist rows reorder by dragging, as the library does. The playlist tabs themselves reorder by dragging too (a mouse drag, or a touch held for a moment); their order is stored in `youtube:playlists_order`, and a playlist it does not list — one created since — follows the listed ones, oldest first. Deleting a track from the library removes it from every playlist. The delete dialog's 「中の曲も一緒に削除する」 (`?tracks=true`) deletes the playlist's tracks along with it, audio files included; a track another playlist also lists is kept, and the reply counts both (`deleted`, `kept`).
+Tracks can be organized into named playlists, created from the Web UI or by an import. Putting a track in a playlist moves it there: the library view lists only the tracks no playlist holds, so `GET /api/tracks` without `playlist` leaves the filed ones out. Removing a track from its playlist, or deleting the playlist, puts it back in the library view exactly where it was — its registration and its place in the library order never changed. The 「ライブラリ全体」 playback scope, playing a track by name and the library export still cover every track, filed or not. Names are unique: creating or renaming to a name another playlist already has is rejected with `409 Conflict`. A playlist stores an ordered list of track ids in `multiroom:playlist:{id}` and shares the library's files, so adding or removing entries never touches the cache. Playlist rows reorder by dragging, as the library does. The playlist tabs themselves reorder by dragging too (a mouse drag, or a touch held for a moment); their order is stored in `multiroom:playlists_order`, and a playlist it does not list — one created since — follows the listed ones, oldest first. Deleting a track from the library removes it from every playlist. The delete dialog's 「中の曲も一緒に削除する」 (`?tracks=true`) deletes the playlist's tracks along with it, audio files included; a track another playlist also lists is kept, and the reply counts both (`deleted`, `kept`).
 
-A playlist imported from YouTube remembers the list it came from (`source`), and 「YouTube と同期」 in its header (`POST /api/playlists/{id}/sync`) asks that list what it has gained since. Only videos the local playlist neither holds nor was given before are fetched, and they are appended; what is already there stays where it is, and a track removed locally is not fetched again (`youtube:playlist_seen:{id}` records what an import or sync added). A sync is additive, as an import is — a video removed on YouTube stays here, since dropping it would also undo every local removal and reorder. It reads up to 500 entries of the source and takes at most 100 new videos per run, so a source far ahead of its copy catches up over several runs. New videos are downloaded, or only registered when the streaming toggle is on, as a pasted URL would be. While an import or sync is still filling the playlist, another sync is refused with `409 Conflict`. A playlist imported before this existed has no source recorded; pasting its URL once more links it, and a library export carries the link.
+A playlist imported from YouTube remembers the list it came from (`source`), and 「YouTube と同期」 in its header (`POST /api/playlists/{id}/sync`) asks that list what it has gained since. Only videos the local playlist neither holds nor was given before are fetched, and they are appended; what is already there stays where it is, and a track removed locally is not fetched again (`multiroom:playlist_seen:{id}` records what an import or sync added). A sync is additive, as an import is — a video removed on YouTube stays here, since dropping it would also undo every local removal and reorder. It reads up to 500 entries of the source and takes at most 100 new videos per run, so a source far ahead of its copy catches up over several runs. New videos are downloaded, or only registered when the streaming toggle is on, as a pasted URL would be. While an import or sync is still filling the playlist, another sync is refused with `409 Conflict`. A playlist imported before this existed has no source recorded; pasting its URL once more links it, and a library export carries the link.
 
 Pasting a YouTube playlist URL (or any YouTube URL with `list=` but no `v=`) bulk-imports it: the playlist is expanded with `yt-dlp --flat-playlist` (capped at 100 entries), a local playlist of the same name is created or appended to, and each video is downloaded sequentially in the background with the usual progress display. Videos that fail are skipped. A watch URL carrying both `v=` and `list=` is treated as a single video.
 
@@ -379,7 +383,7 @@ The playback mode can be switched by voice while a track plays, with Alexa's bui
 
 ### Sleep Timer
 
-A sleep timer can be set from the Web UI (15 min, 30 min, 1 h, 3 h, 6 h). On expiry all devices are stopped and the playback mode is set to "off". The countdown is displayed in real time on all clients, and setting a new timer cancels any existing one. The expiry lives in `youtube:sleep_timer` with a Redis TTL; a generation counter keeps a stale spawned task from firing after a cancellation or reset.
+A sleep timer can be set from the Web UI (15 min, 30 min, 1 h, 3 h, 6 h). On expiry all devices are stopped and the playback mode is set to "off". The countdown is displayed in real time on all clients, and setting a new timer cancels any existing one. The expiry lives in `multiroom:sleep_timer` with a Redis TTL; a generation counter keeps a stale spawned task from firing after a cancellation or reset.
 
 ### Browser Preview
 

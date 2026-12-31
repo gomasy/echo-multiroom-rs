@@ -9,6 +9,7 @@
 //! - [`model`] — wire types, and the tokens identifying a queued play
 //! - [`track`] — the audio library: registration, ordering, selection
 //! - [`matching`] — ranking stored text against a spoken phrase
+//! - [`migrate`] — moving keys stored under the project's former name
 //! - [`device`] — per-device state, pending commands, Up Next queues
 //! - [`playback`] — playback mode and the sleep timer
 //! - [`playlist`] — named playlists and YouTube playlist import
@@ -41,6 +42,7 @@ mod download;
 mod job;
 mod library;
 mod matching;
+mod migrate;
 mod model;
 mod playback;
 mod playlist;
@@ -65,21 +67,24 @@ pub use url::{UrlKind, classify_url};
 pub use ytdlp::{DownloadError, run_yt_dlp};
 pub(crate) use ytdlp::{spawn_reader, stderr_snippet};
 
-pub(crate) const REDIS_KEY_ACTIVE_PLAYLIST: &str = "youtube:active_playlist";
-pub(crate) const REDIS_KEY_DEVICES: &str = "youtube:devices";
-pub(crate) const REDIS_KEY_PLAYBACK_MODE: &str = "youtube:playback_mode";
-pub(crate) const REDIS_KEY_PLAYLISTS: &str = "youtube:playlists";
+/// Shared by every key below; renaming one needs a migration (see [`migrate`]).
+const REDIS_KEY_PREFIX: &str = "multiroom:";
+pub(crate) const REDIS_KEY_ACTIVE_PLAYLIST: &str = "multiroom:active_playlist";
+pub(crate) const REDIS_KEY_DEVICES: &str = "multiroom:devices";
+pub(crate) const REDIS_KEY_PLAYBACK_MODE: &str = "multiroom:playback_mode";
+pub(crate) const REDIS_KEY_PLAYLISTS: &str = "multiroom:playlists";
 /// Playlist tab order; see `in_display_order`.
-pub(crate) const REDIS_KEY_PLAYLISTS_ORDER: &str = "youtube:playlists_order";
-pub(crate) const REDIS_KEY_SLEEP_TIMER: &str = "youtube:sleep_timer";
-const REDIS_KEY_STREAM_SECRET: &str = "youtube:stream_secret";
-pub(crate) const REDIS_KEY_TRACKS: &str = "youtube:tracks";
-pub(crate) const REDIS_KEY_TRACKS_ORDER: &str = "youtube:tracks_order";
-pub(crate) const REDIS_PENDING_PREFIX: &str = "youtube:pending";
-const REDIS_PLAYLIST_PREFIX: &str = "youtube:playlist";
+pub(crate) const REDIS_KEY_PLAYLISTS_ORDER: &str = "multiroom:playlists_order";
+pub(crate) const REDIS_KEY_SLEEP_TIMER: &str = "multiroom:sleep_timer";
+const REDIS_KEY_STREAM_SECRET: &str = "multiroom:stream_secret";
+pub(crate) const REDIS_KEY_TRACKS: &str = "multiroom:tracks";
+pub(crate) const REDIS_KEY_TRACKS_ORDER: &str = "multiroom:tracks_order";
+pub(crate) const REDIS_PENDING_PREFIX: &str = "multiroom:pending";
+const REDIS_PLAYLIST_PREFIX: &str = "multiroom:playlist";
+const REDIS_PLAYLIST_SEEN_PREFIX: &str = "multiroom:playlist_seen";
 /// Each entry is a unique "{track_id}#{millis}" string used as the AudioPlayer
 /// token, so playback events can match and consume entries by value.
-const REDIS_QUEUE_PREFIX: &str = "youtube:queue";
+const REDIS_QUEUE_PREFIX: &str = "multiroom:queue";
 
 /// Cached audio format extension. Must be kept in sync with AUDIO_MIME.
 pub(crate) const AUDIO_EXT: &str = "m4a";
@@ -164,8 +169,8 @@ pub struct AppState {
     pub stream_secret: String,
     /// Track restoration from audio_cache is in progress.
     restoring: AtomicBool,
-    /// Serializes modifications to the order lists (youtube:tracks_order,
-    /// playlist track lists, youtube:playlists_order) so reorder's
+    /// Serializes modifications to the order lists (multiroom:tracks_order,
+    /// playlist track lists, multiroom:playlists_order) so reorder's
     /// read-then-replace and extract/remove's LPUSH/LREM don't interleave.
     order_lock: Mutex<()>,
     /// Serializes playlist name checks with their writes, so two playlists
@@ -227,6 +232,10 @@ impl AppState {
                     crate::redact_url(redis_url)
                 )
             })??;
+
+        migrate::migrate_legacy_keys(&mut redis)
+            .await
+            .map_err(|e| format!("Failed to migrate Redis keys: {e}"))?;
 
         // API_TOKEN doubles as the signing key where it exists, so rotating the
         // token also invalidates the URLs signed with it.

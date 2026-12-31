@@ -13,8 +13,8 @@ use super::track::move_id;
 use super::url::{is_playlist_id, is_video_id};
 use super::ytdlp::{DownloadError, run_yt_dlp_cancellable};
 use super::{
-    AppState, REDIS_KEY_ACTIVE_PLAYLIST, REDIS_KEY_PLAYLISTS, REDIS_KEY_PLAYLISTS_ORDER, now_f64,
-    playlist_key, since_epoch,
+    AppState, REDIS_KEY_ACTIVE_PLAYLIST, REDIS_KEY_PLAYLISTS, REDIS_KEY_PLAYLISTS_ORDER,
+    REDIS_PLAYLIST_SEEN_PREFIX, now_f64, playlist_key, since_epoch,
 };
 use super::{redis_or, warn_redis};
 use redis::AsyncCommands;
@@ -59,7 +59,7 @@ static ADD_PLAYLIST_TRACKS_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
 /// Videos an import or sync already added, so a sync does not fetch a track
 /// removed locally again.
 fn playlist_seen_key(playlist_id: &str) -> String {
-    format!("{}_seen:{playlist_id}", super::REDIS_PLAYLIST_PREFIX)
+    format!("{REDIS_PLAYLIST_SEEN_PREFIX}:{playlist_id}")
 }
 
 /// Marks a playlist as being filled for as long as its worker holds this.

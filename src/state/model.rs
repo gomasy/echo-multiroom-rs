@@ -205,7 +205,7 @@ pub struct TrackJson {
     pub file_missing: bool,
 }
 
-/// Named playlist. Track IDs are stored in a separate list (youtube:playlist:{id}).
+/// Named playlist. Track IDs are stored in a separate list (multiroom:playlist:{id}).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: String,

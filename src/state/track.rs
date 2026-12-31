@@ -381,7 +381,7 @@ impl AppState {
         })
     }
 
-    /// If youtube:tracks is missing (e.g. after a fresh init), rebuild it in
+    /// If multiroom:tracks is missing (e.g. after a fresh init), rebuild it in
     /// the background from the audio_cache filenames and broadcast
     /// tracks_update when done.
     pub async fn restore_tracks_if_missing(self: &Arc<Self>) {
