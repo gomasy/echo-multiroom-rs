@@ -1,5 +1,4 @@
-//! Named playlists, the active playback scope, and importing a YouTube
-//! playlist into a local one.
+//! Named playlists, the active playback scope, and importing YouTube playlists.
 
 use super::download::FetchMode;
 use super::job::{VideoJob, Visited};
@@ -25,21 +24,19 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 const PLAYLIST_NAME_MAX_CHARS: usize = 100;
-/// Cap for playlist import to avoid expanding effectively-infinite mix lists.
+/// Mix lists are effectively infinite.
 const PLAYLIST_IMPORT_MAX: usize = 100;
-/// How many source entries a sync scans; it still fetches at most
-/// `PLAYLIST_IMPORT_MAX` per run.
+/// Entries a sync scans; it still fetches at most `PLAYLIST_IMPORT_MAX`.
 const PLAYLIST_SYNC_SCAN_MAX: usize = 500;
 const PLAYLIST_FLAT_TIMEOUT_SECS: u64 = 60;
-/// Track ids appended per script invocation. Bounded because Redis runs a
-/// script to completion and each id costs a list-scanning LREM.
+/// Redis runs a script to completion, and each id costs a list scan.
 const PLAYLIST_APPEND_CHUNK: usize = 100;
 
-/// Append tracks only while the playlist is still registered. The list key is
-/// created implicitly by RPUSH, so an unguarded append would resurrect a
-/// playlist's track list after the playlist itself was deleted. Each id is
-/// removed before it is pushed, so one already listed moves to the end.
-/// KEYS: playlists hash, playlist track list. ARGV: playlist id, then track ids.
+/// Append tracks only while the playlist is still registered, as RPUSH would
+/// resurrect a deleted one's list. An id already listed moves to the end, or
+/// stays where it is with "keep".
+/// KEYS: playlists hash, playlist track list. ARGV: playlist id, "keep" or
+/// "move", then track ids.
 /// Returns 1 when appended, 0 when the playlist is gone.
 static ADD_PLAYLIST_TRACKS_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     redis::Script::new(
@@ -56,13 +53,13 @@ static ADD_PLAYLIST_TRACKS_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-/// Videos an import or sync already added, so a sync does not fetch a track
-/// removed locally again.
+/// Videos an import or sync already added, so that a sync does not bring back a
+/// track removed locally.
 fn playlist_seen_key(playlist_id: &str) -> String {
     format!("{REDIS_PLAYLIST_SEEN_PREFIX}:{playlist_id}")
 }
 
-/// Marks a playlist as being filled for as long as its worker holds this.
+/// Marks a playlist as being filled until dropped.
 struct ImportingGuard(Arc<AppState>, String);
 
 impl Drop for ImportingGuard {
@@ -89,8 +86,6 @@ impl AppState {
             .then(|| ImportingGuard(self.clone(), playlist_id.to_string()))
     }
 
-    /// Create a playlist. The name is trimmed, must be 1–PLAYLIST_NAME_MAX_CHARS
-    /// chars, and must not belong to another playlist.
     pub async fn create_playlist(&self, name: &str) -> Result<Playlist, PlaylistNameError> {
         let name = valid_playlist_name(name).ok_or(PlaylistNameError::Invalid)?;
         let _guard = self.playlist_name_lock.lock().await;
@@ -100,9 +95,7 @@ impl AppState {
         self.insert_playlist(name).await
     }
 
-    /// The playlist with this name, created if there is none. Returns whether
-    /// it was created. Used by the imports, which add to a same-named playlist
-    /// rather than fail.
+    /// The playlist with this name, and whether it had to be created.
     pub(crate) async fn find_or_create_playlist(
         &self,
         name: &str,
@@ -115,7 +108,6 @@ impl AppState {
         Ok((self.insert_playlist(name).await?, true))
     }
 
-    /// Rename a playlist. Keeping its own name is not a conflict.
     pub async fn rename_playlist(
         &self,
         playlist_id: &str,
@@ -138,7 +130,7 @@ impl AppState {
         self.write_playlist(&playlist).await
     }
 
-    /// The oldest playlist with this name. Older data may hold duplicates.
+    /// The oldest one, as older data may hold duplicates.
     async fn playlist_named(&self, name: &str) -> Option<Playlist> {
         self.playlists()
             .await
@@ -159,14 +151,13 @@ impl AppState {
         Ok(playlist)
     }
 
-    /// Set a playlist's source unless it has one (the first link wins), and
-    /// return whether it was written. A non-playlist ID is ignored: the value
-    /// ends up in a URL handed to yt-dlp.
+    /// The first link wins; returns whether it was written. A non-playlist ID
+    /// is ignored, as the value ends up in a URL handed to yt-dlp.
     pub(crate) async fn link_playlist_source(&self, playlist_id: &str, list_id: &str) -> bool {
         if !is_playlist_id(list_id) {
             return false;
         }
-        // Serialized with rename, the other read-modify-write of this entry.
+        // rename also rewrites this entry.
         let _guard = self.playlist_name_lock.lock().await;
         let Some(mut playlist) = self.get_playlist(playlist_id).await else {
             return false;
@@ -200,8 +191,6 @@ impl AppState {
         .and_then(|s| serde_json::from_str(&s).ok())
     }
 
-    /// Whether a playlist is registered. A Redis error reports "gone" so
-    /// callers 404.
     pub async fn playlist_exists(&self, playlist_id: &str) -> bool {
         let mut conn = self.redis.clone();
         redis_or!(
@@ -211,7 +200,7 @@ impl AppState {
         )
     }
 
-    /// Return all playlists in display order.
+    /// In display order.
     pub async fn playlists(&self) -> Vec<Playlist> {
         redis_or!("listing playlists", self.try_playlists().await, Vec::new())
     }
@@ -230,7 +219,7 @@ impl AppState {
         Ok(in_display_order(playlists, &order))
     }
 
-    /// Move a playlist to `new_index` (0-based, clamped) in the display order.
+    /// `new_index` is 0-based and clamped.
     pub async fn move_playlist(&self, playlist_id: &str, new_index: usize) -> ReorderOutcome {
         let _guard = self.order_lock.lock().await;
         let Ok(playlists) = self.try_playlists().await else {
@@ -247,8 +236,6 @@ impl AppState {
         }
     }
 
-    /// The playlist a spoken phrase names, or None if none is close enough.
-    /// Ties go to the first in display order, the order `playlists` returns.
     pub async fn find_playlist(&self, name: &str) -> Option<Playlist> {
         let folded = fold(name);
         best_scored(self.playlists().await, |playlist| {
@@ -256,8 +243,7 @@ impl AppState {
         })
     }
 
-    /// The first track of a playlist that still resolves, where playing it by
-    /// name starts.
+    /// The first track that still resolves.
     pub async fn first_playlist_track(&self, playlist_id: &str) -> Option<AudioTrack> {
         for track_id in self.playlist_track_ids(playlist_id).await {
             if let Some(track) = self.get_track(&track_id).await {
@@ -267,8 +253,7 @@ impl AppState {
         None
     }
 
-    /// Delete a playlist. Also removes its track list and clears the active playlist
-    /// setting if it pointed here (tracks themselves are not deleted). Returns false if not found.
+    /// The tracks themselves are kept. Returns false if not found.
     pub async fn delete_playlist(&self, playlist_id: &str) -> bool {
         let mut conn = self.redis.clone();
         let removed: i64 = redis_or!(
@@ -290,7 +275,6 @@ impl AppState {
                 .query_async(&mut conn)
                 .await
         );
-        // If this was the active playlist, revert to the full library
         if self.raw_active_playlist().await.as_deref() == Some(playlist_id) {
             warn_redis!(
                 "clearing active playlist",
@@ -302,7 +286,7 @@ impl AppState {
 
     /// Delete a playlist and its tracks, keeping those another playlist lists.
     /// Returns (deleted, kept), or None if not found. Memberships are read
-    /// before deleting, so a failed read deletes nothing.
+    /// first, so a failed read deletes nothing.
     pub async fn delete_playlist_and_tracks(
         &self,
         playlist_id: &str,
@@ -329,20 +313,16 @@ impl AppState {
         Ok(Some((self.remove_tracks(&doomed).await, kept.len())))
     }
 
-    /// Append a track to an existing playlist, moving it to the end if already
-    /// present. [`WriteOutcome::Gone`] means the playlist no longer exists: the
-    /// check and the mutation are atomic, so a slow background import cannot
-    /// recreate a playlist deleted meanwhile.
+    /// Moves the track to the end if already present.
     pub async fn add_playlist_track(&self, playlist_id: &str, track_id: &str) -> WriteOutcome {
         self.add_playlist_tracks(playlist_id, std::slice::from_ref(&track_id))
             .await
             .1
     }
 
-    /// Append tracks in the order given, moving any already listed to the end.
-    /// Returns how many landed and why it stopped: a failed chunk leaves the
-    /// earlier ones in place. `order_lock` is taken per chunk so a large
-    /// import cannot lock reordering out.
+    /// Moves any already listed to the end. Returns how many landed and why it
+    /// stopped. `order_lock` is taken per chunk so a large import cannot lock
+    /// reordering out.
     pub async fn add_playlist_tracks(
         &self,
         playlist_id: &str,
@@ -380,7 +360,7 @@ impl AppState {
         }
     }
 
-    /// Remove a track from a playlist. Returns false if not found.
+    /// Returns false if not found.
     pub async fn remove_playlist_track(&self, playlist_id: &str, track_id: &str) -> bool {
         // Serialized with reorder's read-then-replace.
         let _guard = self.order_lock.lock().await;
@@ -393,8 +373,6 @@ impl AppState {
         ) > 0
     }
 
-    /// Remove multiple tracks from one playlist without touching the library,
-    /// cache files, queues, or any other playlist.
     pub async fn remove_playlist_tracks(
         &self,
         playlist_id: &str,
@@ -427,15 +405,13 @@ impl AppState {
         )
     }
 
-    /// Return playlist tracks in playlist order (deleted tracks are skipped).
+    /// In playlist order, without deleted tracks.
     pub async fn list_playlist_tracks(&self, playlist_id: &str) -> Vec<AudioTrack> {
         let ids = self.playlist_track_ids(playlist_id).await;
         let mut by_id = self.fetch_tracks_for(ids.iter()).await;
         ids.iter().filter_map(|id| by_id.remove(id)).collect()
     }
 
-    /// Each playlist's track ids, in one pipeline round-trip. A failed read
-    /// reports every playlist as empty.
     pub(crate) async fn playlist_memberships(&self, playlists: &[Playlist]) -> Vec<Vec<String>> {
         redis_or!(
             "reading playlist tracks",
@@ -458,21 +434,18 @@ impl AppState {
         pipe.query_async(&mut self.redis.clone()).await
     }
 
-    /// Every track id some playlist holds.
     pub(crate) async fn filed_track_ids(&self) -> HashSet<String> {
         let playlists = self.playlists().await;
         let memberships = self.playlist_memberships(&playlists).await;
         memberships.into_iter().flatten().collect()
     }
 
-    /// Return all playlists with metadata and track counts in display order (API/WS wire format).
     pub async fn playlists_json(&self) -> Value {
         let playlists = self.playlists().await;
         if playlists.is_empty() {
             return json!([]);
         }
 
-        // Fetch track counts in a single pipeline round-trip
         let mut pipe = redis::pipe();
         for playlist in &playlists {
             pipe.llen(playlist_key(&playlist.id));
@@ -492,7 +465,7 @@ impl AppState {
         json!(list)
     }
 
-    /// Return the saved active playlist ID (no existence check).
+    /// May name a deleted playlist.
     async fn raw_active_playlist(&self) -> Option<String> {
         let mut conn = self.redis.clone();
         redis_or!(
@@ -503,15 +476,14 @@ impl AppState {
         )
     }
 
-    /// Active playlist ID for loop/shuffle scope. Returns None (= full library)
-    /// if unset or if the referenced playlist has been deleted.
+    /// None (the full library) if unset or deleted.
     pub async fn active_playlist(&self) -> Option<String> {
         let id = self.raw_active_playlist().await?;
         self.playlist_exists(&id).await.then_some(id)
     }
 
-    /// Set the active playlist (None reverts to full library).
-    /// Returns false for nonexistent playlists or Redis errors.
+    /// None reverts to the full library. Returns false for unknown playlists or
+    /// Redis errors.
     pub async fn set_active_playlist(&self, playlist_id: Option<&str>) -> bool {
         let mut conn = self.redis.clone();
         let result = match playlist_id {
@@ -526,9 +498,8 @@ impl AppState {
         redis_or!("writing active playlist", result.map(|()| true), false)
     }
 
-    /// Flat-expand a YouTube playlist and start importing it in the background
-    /// into a local playlist of the same name (created if absent), returning
-    /// that name and the item count.
+    /// Import a YouTube playlist in the background into a local one of the same
+    /// name.
     pub async fn import_playlist(
         self: &Arc<Self>,
         list_id: &str,
@@ -551,7 +522,6 @@ impl AppState {
             return Err("Playlist has no importable videos".into());
         }
 
-        // Truncate playlist name to the creation limit (fall back to list ID if title is unknown)
         let name: String = title
             .as_deref()
             .unwrap_or(list_id)
@@ -560,7 +530,6 @@ impl AppState {
             .collect();
 
         DownloadError::check(cancel)?;
-        // Append to an existing playlist with the same name (avoid duplicates on re-import)
         let (playlist, created) = self
             .find_or_create_playlist(&name)
             .await
@@ -578,8 +547,7 @@ impl AppState {
     }
 
     /// Append the videos a playlist's source lists that it neither holds nor
-    /// was given before, at most `PLAYLIST_IMPORT_MAX` per run. Additive:
-    /// nothing is removed or reordered. Reports zero when nothing is new.
+    /// was given before, at most `PLAYLIST_IMPORT_MAX` per run.
     pub async fn sync_playlist(
         self: &Arc<Self>,
         playlist: &Playlist,
@@ -629,8 +597,7 @@ impl AppState {
         })
     }
 
-    /// Spawn the job that fetches `video_ids` one at a time and appends each
-    /// to `playlist`, returning how many it will visit.
+    /// Returns how many videos the job will visit.
     async fn start_import_worker(
         self: &Arc<Self>,
         playlist: Playlist,
@@ -638,12 +605,11 @@ impl AppState {
         mode: FetchMode,
         cancel: &CancellationToken,
     ) -> Result<usize, DownloadError> {
-        // Spawning the worker is the commit point. The slow Redis work before
-        // it stays outside the lock so Stop all is never blocked from
-        // terminating unrelated processes.
+        // The commit point. Slow Redis work stays outside the lock, which Stop
+        // all needs.
         let _commit_guard = self.download_cancel.lock().await;
-        // A newly created playlist may already be visible to another client;
-        // left empty rather than risk deleting their changes.
+        // Another client may already be using the new playlist, so it is left
+        // empty rather than deleted.
         DownloadError::check(cancel)?;
         let importing = self
             .claim_import(&playlist.id)
@@ -671,9 +637,7 @@ impl AppState {
                         state.broadcast_playlist_membership().await;
                         Ok(Visited::Done)
                     }
-                    // Nowhere left to put the remaining videos.
                     WriteOutcome::Gone => Ok(Visited::Stop("the playlist was deleted".to_string())),
-                    // Names the video; the Redis error itself is already logged.
                     WriteOutcome::Failed => {
                         tracing::warn!(
                             "Playlist import '{}': failed to add {video_id}",
@@ -690,8 +654,7 @@ impl AppState {
     }
 }
 
-/// Flat-expand a YouTube playlist's first `max_items` entries into its title
-/// and its video ids, in order and without repeats.
+/// The playlist's title and video ids, in order and without repeats.
 async fn expand_playlist(
     list_id: &str,
     max_items: usize,
@@ -716,7 +679,6 @@ async fn expand_playlist(
         .map_err(|e| format!("Failed to parse playlist metadata: {e}"))?;
     DownloadError::check(cancel)?;
 
-    // Exclude non-video entries and duplicates (same video appearing multiple times)
     let mut seen: HashSet<&str> = HashSet::new();
     let video_ids = meta["entries"]
         .as_array()
@@ -734,9 +696,7 @@ async fn expand_playlist(
     Ok((title, video_ids))
 }
 
-/// `playlists` in the order `order` lists them, followed by those it does not
-/// list, oldest first. Ids naming no playlist are ignored, and a repeated id
-/// keeps its first position.
+/// Those `order` does not list follow, oldest first.
 fn in_display_order(mut playlists: Vec<Playlist>, order: &[String]) -> Vec<Playlist> {
     let mut rank: HashMap<&str, usize> = HashMap::with_capacity(order.len());
     for (i, id) in order.iter().enumerate() {
@@ -752,7 +712,6 @@ fn in_display_order(mut playlists: Vec<Playlist>, order: &[String]) -> Vec<Playl
     playlists
 }
 
-/// The first `limit` ids of `listed` not in `held`, in source order.
 fn unheld_ids(listed: Vec<String>, held: &HashSet<String>, limit: usize) -> Vec<String> {
     listed
         .into_iter()
@@ -761,8 +720,6 @@ fn unheld_ids(listed: Vec<String>, held: &HashSet<String>, limit: usize) -> Vec<
         .collect()
 }
 
-/// Trim a playlist name and accept it only if non-empty and within the length
-/// cap.
 fn valid_playlist_name(name: &str) -> Option<&str> {
     let name = name.trim();
     (!name.is_empty() && name.chars().count() <= PLAYLIST_NAME_MAX_CHARS).then_some(name)
@@ -786,7 +743,6 @@ mod tests {
     fn a_sync_takes_only_what_the_playlist_lacks() {
         let listed: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
         let held: HashSet<String> = ["b", "d"].map(String::from).into();
-        // Held ids do not count against the limit
         assert_eq!(unheld_ids(listed.clone(), &held, 2), ["a", "c"]);
         assert_eq!(unheld_ids(listed.clone(), &held, 10), ["a", "c", "e"]);
         let all: HashSet<String> = listed.iter().cloned().collect();
@@ -821,8 +777,7 @@ mod tests {
         assert_eq!(valid_playlist_name(""), None);
         assert_eq!(valid_playlist_name("   "), None);
 
-        // The cap counts characters, not bytes, so a multi-byte name is
-        // accepted right up to the same limit as an ASCII one
+        // Characters, not bytes
         let kana = "あ".repeat(PLAYLIST_NAME_MAX_CHARS);
         assert_eq!(valid_playlist_name(&kana).map(str::len), Some(kana.len()));
         assert_eq!(

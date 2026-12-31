@@ -1,18 +1,11 @@
 //! Choosing what plays next, and the token that identifies it.
-//!
-//! Three sources answer in order: a play command the web UI parked in Redis,
-//! the device's Up Next queue, and only then whatever the playback mode selects.
 
 use super::ReqCtx;
 use crate::state::{AudioTrack, auto_token, new_token, now_f64, token_track_id};
 use serde_json::Value;
 
-/// A track chosen to play next, with everything its directive needs.
-///
-/// The token is not derivable from the track, which is why it travels along:
-/// a queue-sourced play reuses the queue entry so PlaybackStarted can consume
-/// it by value, and auto-continuation carries a marker PlaybackStarted checks
-/// the playback mode against.
+/// A track chosen to play next. A queue-sourced play reuses the queue entry as
+/// its token so PlaybackStarted can consume it by value.
 pub(super) struct NextUp {
     pub(super) track: AudioTrack,
     pub(super) offset_ms: u64,
@@ -20,8 +13,6 @@ pub(super) struct NextUp {
 }
 
 impl NextUp {
-    /// A play from `offset_ms` under a freshly minted token: every path that is
-    /// neither consuming a queue entry nor auto-continuing.
     pub(super) fn at(track: AudioTrack, offset_ms: u64) -> Self {
         Self {
             token: new_token(&track.id),
@@ -30,13 +21,10 @@ impl NextUp {
         }
     }
 
-    /// The same, from the start of the track.
     pub(super) fn fresh(track: AudioTrack) -> Self {
         Self::at(track, 0)
     }
 
-    /// A play of a queue entry, keyed by the entry itself so PlaybackStarted
-    /// and PlaybackFailed can consume it by value match.
     pub(super) fn from_queue(entry: String, track: AudioTrack) -> Self {
         Self {
             track,
@@ -45,8 +33,7 @@ impl NextUp {
         }
     }
 
-    /// A play the playback mode chose, marked so PlaybackStarted can stop it if
-    /// the mode was switched off after the ENQUEUE went out.
+    /// Chosen by the playback mode (see [`auto_token`]).
     pub(super) fn auto(track: AudioTrack) -> Self {
         Self {
             token: auto_token(&track.id),
@@ -56,9 +43,9 @@ impl NextUp {
     }
 }
 
-/// The next track: pending command → "next up" queue → playback-mode
-/// auto-selection. With `allow_live_auto` false, only the auto-selected track
-/// is filtered for liveness — pending and queue items are explicit choices.
+/// Pending command → "next up" queue → playback-mode auto-selection. A stopped
+/// device only gets the pending command. `allow_live_auto` limits only the
+/// auto-selection: the others are explicit choices.
 pub(super) async fn queued_or_auto_next(
     ctx: &ReqCtx<'_>,
     current_token: &str,
@@ -67,11 +54,11 @@ pub(super) async fn queued_or_auto_next(
     match pending_or_queue_next(ctx, current_token).await {
         Ok(Some(next)) => return Some(next),
         Ok(None) => {}
-        // Queue state unconfirmed; skip auto-selection too, for safety
+        // Queue state unconfirmed
         Err(()) => return None,
     }
 
-    // An upcoming stream would only fail, which reads as a stream ending
+    // An upcoming stream would only fail.
     let now = now_f64();
     ctx.state
         .auto_next_track(token_track_id(current_token), |t| !t.is_upcoming(now))
@@ -80,10 +67,8 @@ pub(super) async fn queued_or_auto_next(
         .map(NextUp::auto)
 }
 
-/// The next candidate from pending → "next up" queue, without the playback-mode
-/// auto-selection. `Ok(None)` if there is none, `Err` if a Redis error left the
-/// queue state unconfirmed. Pending is peeked, not consumed: both the
-/// REPLACE_ALL and ENQUEUE paths rely on PlaybackStarted to clear it.
+/// Pending → "next up" queue. `Err` if a Redis error left the queue state
+/// unconfirmed. Pending is peeked: PlaybackStarted clears it.
 pub(super) async fn pending_or_queue_next(
     ctx: &ReqCtx<'_>,
     current_token: &str,
@@ -94,8 +79,8 @@ pub(super) async fn pending_or_queue_next(
         return Ok(Some(NextUp::at(cmd.track, cmd.offset_ms)));
     }
 
-    // The playing track's own entry can still be at the head if PlaybackStarted
-    // lost its consumption to a Redis error; drop it before looking further.
+    // The playing track's own entry is still there if PlaybackStarted failed to
+    // consume it.
     while let Some((entry, track)) = ctx.state.peek_queue(&ctx.device_id).await {
         if entry == current_token {
             if !ctx.state.remove_queue_entry(&ctx.device_id, &entry).await {
@@ -108,9 +93,8 @@ pub(super) async fn pending_or_queue_next(
     Ok(None)
 }
 
-/// The token identifying the current playback context. The request's
-/// AudioPlayer context is preferred — it survives a pause or stop — with the
-/// device's current track ID as the fallback.
+/// The request's AudioPlayer token, which survives a pause or stop, else the
+/// device's current track ID.
 pub(super) async fn playing_context_token(ctx: &ReqCtx<'_>, body: &Value) -> String {
     if let Some(token) = body["context"]["AudioPlayer"]["token"]
         .as_str()

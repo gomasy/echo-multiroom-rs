@@ -12,8 +12,6 @@ pub(super) async fn on_launch(ctx: &ReqCtx<'_>) -> Value {
         return resp;
     }
 
-    // Nothing to play, so the device the launch interrupted is now idle.
-    // handle_alexa registered it, so the update lands.
     ctx.state
         .update_device(&ctx.device_id, DeviceUpdate::new().status("idle"))
         .await;
@@ -21,20 +19,15 @@ pub(super) async fn on_launch(ctx: &ReqCtx<'_>) -> Value {
     speech(&t!("alexa_connected", locale = &ctx.locale), false)
 }
 
-/// Start whatever opening the skill should start: a pending web command, the
-/// head of the Up Next queue, or — since the launch interrupted it — the track
-/// the device was part-way through. None when there is nothing to play.
-///
-/// LaunchRequest and PlayFromWebIntent share this because Alexa routes
-/// skill-opening phrases to either one; only the empty-handed reply differs.
+/// A pending web command, the head of the Up Next queue, or the track the
+/// launch interrupted. LaunchRequest and PlayFromWebIntent share this because
+/// Alexa routes skill-opening phrases to either.
 pub(super) async fn start_or_resume(ctx: &ReqCtx<'_>) -> Option<Value> {
     if let Some(resp) = start_pending_or_queue(ctx).await {
         return Some(resp);
     }
 
-    // Only an interrupted track is resumed. A finished one leaves the device
-    // idle while still remembering it, and replaying it from the top is not
-    // what opening the skill asked for.
+    // A finished track is remembered but not replayed.
     let dev = ctx.state.get_device(&ctx.device_id).await?;
     if !dev.playback_in_progress() {
         return None;
@@ -42,10 +35,9 @@ pub(super) async fn start_or_resume(ctx: &ReqCtx<'_>) -> Option<Value> {
     Some(play_explicit(ctx, dev.current_track?, dev.position_ms).await)
 }
 
-/// Start playback from a pending command or the front of the "next up" queue,
-/// if any. Unlike [`super::next_up::pending_or_queue_next`], this consumes
-/// pending and leaves the queue alone while a track is in progress (a seek
-/// reload would otherwise discard one).
+/// Unlike [`super::next_up::pending_or_queue_next`], this consumes pending, and
+/// leaves the queue alone while a track is in progress (a seek reload would
+/// discard one).
 async fn start_pending_or_queue(ctx: &ReqCtx<'_>) -> Option<Value> {
     if let Some(cmd) = ctx.state.take_pending(&ctx.device_id).await
         && cmd.action == "play"
@@ -67,9 +59,6 @@ async fn start_pending_or_queue(ctx: &ReqCtx<'_>) -> Option<Value> {
     None
 }
 
-/// Resume the current track from its estimated position (Resume intent / play
-/// button). If a web-queued command or "next up" entry is waiting, start that
-/// instead.
 pub(super) async fn resume_playback(ctx: &ReqCtx<'_>) -> Value {
     if let Some(resp) = start_pending_or_queue(ctx).await {
         return resp;

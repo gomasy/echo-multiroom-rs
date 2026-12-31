@@ -1,5 +1,4 @@
-//! The audio library: paging through it, reordering it, refreshing what it
-//! knows about a track, and deleting from it.
+//! The audio library: listing, ordering, metadata, deletion.
 
 use super::{
     AppError, AppResult, TrackIdsRequest, client_locale, job_started, playlist_or_404, track_or_404,
@@ -17,9 +16,9 @@ use std::sync::Arc;
 pub struct TracksQuery {
     page: Option<usize>,
     per_page: Option<usize>,
-    /// When specified, return tracks in this playlist's order (omit for full library).
+    /// Playlist ID (omit for the library view).
     playlist: Option<String>,
-    /// Case-insensitive substring filter on title and channel name.
+    /// Filter on title and channel name.
     q: Option<String>,
 }
 
@@ -28,7 +27,6 @@ pub async fn list_tracks(
     State(state): State<Arc<AppState>>,
     Query(query): Query<TracksQuery>,
 ) -> AppResult<Json<Value>> {
-    // Restore track metadata from audio_cache if Redis was cleared
     state.restore_tracks_if_missing().await;
 
     if let Some(pid) = &query.playlist {
@@ -53,8 +51,6 @@ pub async fn list_tracks(
 }
 
 /// POST /api/tracks/reorder
-///
-/// Reorders a track within a playlist (if specified) or the full library.
 pub async fn reorder_track(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ReorderRequest>,
@@ -68,7 +64,6 @@ pub async fn reorder_track(
         .await
     {
         ReorderOutcome::Moved => {}
-        // Track not in the list (not added to playlist, or removed concurrently)
         ReorderOutcome::NotInList => return Err(AppError::not_found("Track not in the list")),
         ReorderOutcome::Failed => return Err(AppError::internal("Failed to save track order")),
     }
@@ -90,8 +85,7 @@ pub async fn bulk_delete_tracks(
 
 /// POST /api/tracks/refresh-metadata
 ///
-/// Re-fetches metadata from their sites for the given tracks in a background
-/// job; the response says how many tracks it will visit. Uploads are left out.
+/// Runs in the background. Uploads are left out.
 pub async fn refresh_tracks_metadata(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -115,8 +109,7 @@ pub async fn refresh_tracks_metadata(
 
 /// POST /api/tracks/download
 ///
-/// Starts a background download of the streamed tracks among those given and
-/// says how many that is.
+/// Downloads the streamed tracks among those given in the background.
 pub async fn download_tracks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -140,8 +133,8 @@ pub async fn download_tracks(
 
 /// POST /api/tracks/release
 ///
-/// Turns the cached tracks among those given into streamed ones, deleting
-/// their files. Uploads are left out.
+/// Turns the cached tracks among those given into streamed ones. Uploads are
+/// left out.
 pub async fn release_tracks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

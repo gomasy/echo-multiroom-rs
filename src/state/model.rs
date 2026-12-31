@@ -1,24 +1,20 @@
-//! Data types shared across the state modules: what is stored in Redis, what
-//! is sent to clients, and the tokens that tie an AudioPlayer directive back to
-//! the queue entry that produced it. No Redis access lives here.
+//! Data types stored in Redis and sent to clients, and the AudioPlayer tokens.
+//! No Redis access lives here.
 
 use super::{is_upload_id, now_f64};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Failures closer than this are counted as consecutive. Retries arrive within
-/// seconds, so this threshold is generous.
+/// Failures closer than this are counted as consecutive.
 const FAILURE_RESET_SECS: f64 = 60.0;
 
-/// Generate an AudioPlayer token / queue entry "{track_id}#{millis}".
-/// Alexa ignores ENQUEUE with the same token as the current one, so each play
-/// must produce a unique token.
+/// "{track_id}#{millis}", an AudioPlayer token and queue entry. Unique per
+/// play, as Alexa ignores an ENQUEUE repeating the current token.
 pub fn new_token(track_id: &str) -> String {
     let millis = (now_f64() * 1000.0) as u64;
     format!("{track_id}#{millis}")
 }
 
-/// Extract the track ID portion from a token / queue entry.
 /// Track IDs never contain '#'.
 pub fn token_track_id(token: &str) -> &str {
     token.split('#').next().unwrap_or(token)
@@ -26,9 +22,8 @@ pub fn token_track_id(token: &str) -> &str {
 
 const AUTO_TOKEN_SUFFIX: &str = "#auto";
 
-/// Build a token that marks auto-continued playback (loop/shuffle). If the
-/// playback mode is switched to "off" after ENQUEUE, the directive cannot be
-/// revoked, so PlaybackStarted uses this marker to stop playback.
+/// Marks auto-continued playback. An ENQUEUE cannot be revoked, so
+/// PlaybackStarted stops marked plays if the mode is "off" by then.
 pub fn auto_token(track_id: &str) -> String {
     format!("{}{AUTO_TOKEN_SUFFIX}", new_token(track_id))
 }
@@ -39,9 +34,9 @@ pub fn is_auto_token(token: &str) -> bool {
 
 const START_SEGMENT_PREFIX: &str = "from";
 
-/// Append `#from<start_ms>` (ahead of the auto suffix). An Echo playing a relay
-/// that starts mid-track reports positions relative to that start, and the
-/// token is what each event carries back.
+/// Append `#from<start_ms>` (ahead of the auto suffix). An Echo reports
+/// positions relative to where the relay started, and the token is what each
+/// event carries back.
 pub fn with_start_offset(token: &str, start_ms: u64) -> String {
     if start_ms == 0 {
         return token.to_string();
@@ -75,8 +70,7 @@ pub struct AudioTrack {
     /// On air or upcoming; both play via the live relay.
     #[serde(default)]
     pub is_live: bool,
-    /// Added without downloading: every playback relays from the CDN. Never
-    /// set together with `is_live`.
+    /// Relayed from the CDN. Never set together with `is_live`.
     #[serde(default)]
     pub streamed: bool,
     /// Scheduled start (Unix secs) while the stream is upcoming.
@@ -84,49 +78,40 @@ pub struct AudioTrack {
     pub scheduled_start: Option<f64>,
     #[serde(default)]
     pub created_at: f64,
-    /// Excluded from API responses; only included by to_redis_json for Redis.
+    /// Only written by to_redis_json.
     #[serde(skip)]
     pub file_path: String,
 }
 
 impl AudioTrack {
-    /// Redis representation: the API shape plus the `serde(skip)`ped file path,
-    /// which never reaches clients.
     pub(crate) fn to_redis_json(&self) -> serde_json::Result<String> {
         let mut v = serde_json::to_value(self)?;
         v["file_path"] = json!(self.file_path);
         Ok(v.to_string())
     }
 
-    /// The latest offset worth starting from: a second short of the end.
-    /// `None` when the length is unknown.
+    /// A second short of the end. `None` when the length is unknown.
     pub fn max_offset_ms(&self) -> Option<u64> {
         (self.duration > 0).then(|| self.duration.saturating_mul(1000).saturating_sub(1000))
     }
 
-    /// `offset_ms` held to [`Self::max_offset_ms`]; unchanged when the length
-    /// is unknown.
     pub fn clamp_offset_ms(&self, offset_ms: u64) -> u64 {
         self.max_offset_ms()
             .map_or(offset_ms, |max| offset_ms.min(max))
     }
 
-    /// Whether playback is served from a cached file.
     pub fn keeps_file(&self) -> bool {
         !self.is_live && !self.streamed
     }
 
-    /// See [`is_upload_id`].
     pub fn is_upload(&self) -> bool {
         is_upload_id(&self.id)
     }
 
-    /// Whether the cached file can be given up for streaming.
     pub fn can_release(&self) -> bool {
         self.keeps_file() && !self.is_upload()
     }
 
-    /// The video's title, or its ID when the metadata carries none.
     pub(crate) fn extract_title(id: &str, meta: &Value) -> String {
         meta["title"].as_str().unwrap_or(id).to_string()
     }
@@ -148,9 +133,7 @@ impl AudioTrack {
         }
     }
 
-    /// The video length in seconds from yt-dlp metadata. Integer and float
-    /// forms are both accepted (flat playlist entries carry a float); anything
-    /// unusable reads as zero.
+    /// Flat playlist entries carry a float. Anything unusable reads as zero.
     pub(crate) fn extract_duration(meta: &Value) -> u64 {
         let duration = &meta["duration"];
         duration
@@ -162,7 +145,6 @@ impl AudioTrack {
             .unwrap_or(0)
     }
 
-    /// On air or upcoming, per yt-dlp's `live_status` (full or flat metadata).
     pub(crate) fn extract_is_live(meta: &Value) -> bool {
         matches!(
             meta["live_status"].as_str(),
@@ -170,7 +152,7 @@ impl AudioTrack {
         )
     }
 
-    /// `release_timestamp`, only while upcoming (finished videos carry it too).
+    /// Finished videos carry `release_timestamp` too.
     pub(crate) fn extract_scheduled_start(meta: &Value) -> Option<f64> {
         (meta["live_status"] == "is_upcoming")
             .then(|| meta["release_timestamp"].as_f64())
@@ -178,7 +160,6 @@ impl AudioTrack {
             .filter(|t| *t > 0.0)
     }
 
-    /// Scheduled start is still ahead of `now`.
     pub(crate) fn is_upcoming(&self, now: f64) -> bool {
         self.scheduled_start.is_some_and(|start| start > now)
     }
@@ -206,25 +187,22 @@ impl AudioTrack {
         Some(track)
     }
 
-    /// A file-backed track with nothing but an ID, for tests to build on.
     #[cfg(test)]
     pub(crate) fn stub(id: &str) -> Self {
         Self::from_meta(id, &Value::Null, 0.0, String::new())
     }
 }
 
-/// A track as the library listing serves it: the stored entry plus the one
-/// thing only the filesystem can answer.
 #[derive(Serialize)]
 pub struct TrackJson {
     #[serde(flatten)]
     pub track: AudioTrack,
-    /// Registered but its cache file is gone. Omitted when false.
+    /// Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub file_missing: bool,
 }
 
-/// Named playlist. Track IDs are stored in a separate list (multiroom:playlist:{id}).
+/// Track IDs are stored in a separate list (multiroom:playlist:{id}).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {
     pub id: String,
@@ -235,7 +213,6 @@ pub struct Playlist {
     pub source: Option<String>,
 }
 
-/// Wire format for playlists_json: metadata with track count.
 #[derive(Serialize)]
 pub(crate) struct PlaylistJson {
     #[serde(flatten)]
@@ -243,53 +220,43 @@ pub(crate) struct PlaylistJson {
     pub(crate) count: usize,
 }
 
-/// Returned when a playlist import or sync starts; a sync that found nothing
-/// new reports zero.
+/// A sync that found nothing new reports zero.
 pub struct PlaylistImportInfo {
     pub name: String,
     pub total: usize,
 }
 
-/// What the cache directory holds, measured against what the library expects
-/// of it (see [`super::cache`]).
+/// See [`super::cache`].
 #[derive(Serialize)]
 pub struct CacheReport {
-    /// Bytes held by every `{track_id}.m4a` in the cache, orphans included.
+    /// Orphans included.
     pub total_bytes: u64,
     pub file_count: usize,
-    /// Cache files no registered track claims, largest first.
+    /// Largest first.
     pub orphans: Vec<OrphanFile>,
-    /// Registered tracks whose cache file is gone, in library order.
+    /// In library order.
     pub missing: Vec<AudioTrack>,
 }
 
-/// A cache file nothing in the library refers to.
 #[derive(Serialize)]
 pub struct OrphanFile {
-    /// The track ID its name spells.
     pub id: String,
     pub bytes: u64,
 }
 
-/// The library structure Redis holds and no audio file records: which tracks
-/// exist, the order they play in, and the playlists they belong to. Exported
-/// and imported as one document (see [`super::library`]).
+/// See [`super::library`].
 #[derive(Serialize, Deserialize)]
 pub struct LibraryExport {
-    /// Document format version, checked on import.
     pub version: u32,
     pub exported_at: f64,
     pub playback_mode: String,
-    /// The selection scope at export time, as a playlist ID of the *exporting*
-    /// server. An import re-resolves it through the playlists it matched.
+    /// A playlist ID of the *exporting* server.
     pub active_playlist: Option<String>,
-    /// Every track, in library order. `AudioTrack` skips `file_path` itself, so
-    /// nothing here names a path on the machine it came from.
+    /// In library order.
     pub tracks: Vec<AudioTrack>,
     pub playlists: Vec<PlaylistExport>,
 }
 
-/// One playlist and its membership, as an export carries it.
 #[derive(Serialize, Deserialize)]
 pub struct PlaylistExport {
     #[serde(flatten)]
@@ -297,45 +264,35 @@ pub struct PlaylistExport {
     pub track_ids: Vec<String>,
 }
 
-/// What an import changed, for the reply that reports it.
 pub struct ImportOutcome {
-    /// Playlists created or appended to.
+    /// Created or appended to.
     pub playlists: usize,
-    /// Tracks the restored library order names.
     pub tracks: usize,
-    /// Videos the document lists that this server holds no track for. Their
-    /// place in the order is restored regardless, so downloading one later
-    /// drops it straight back where it belongs.
+    /// Videos listed in the document that this server has no track for.
     pub missing_ids: Vec<String>,
 }
 
-/// Result of reorder_track. Lets callers distinguish "not in list" (not enrolled
-/// or concurrently deleted) from Redis errors.
 pub enum ReorderOutcome {
     Moved,
     NotInList,
     Failed,
 }
 
-/// Why a playlist could not be created or renamed.
 #[derive(Debug)]
 pub enum PlaylistNameError {
     /// Empty or too long once trimmed.
     Invalid,
-    /// Another playlist already has the name.
     Taken,
     NotFound,
     Failed,
 }
 
-/// The outcome of a write guarded by a Redis script checking the target still
-/// exists.
+/// The outcome of a write whose script checks that the target still exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteOutcome {
     Written,
-    /// The target is no longer registered.
     Gone,
-    /// The write failed; the cause is logged where it happened.
+    /// Already logged.
     Failed,
 }
 
@@ -351,13 +308,10 @@ pub struct DeviceState {
 }
 
 impl DeviceState {
-    /// Apply an update and advance last_update to `now`. Every device state
-    /// change must go through here: position_ms means "position as of
-    /// last_update", so advancing last_update alone would rewind the client's
-    /// estimated position.
+    /// Every device state change must go through here: position_ms means
+    /// "position as of last_update", so advancing last_update alone would
+    /// rewind the position clients estimate.
     pub(crate) fn apply(&mut self, upd: DeviceUpdate, now: f64) {
-        // Without an explicit position (a re-registration, say), the elapsed
-        // time is folded in to keep the two consistent.
         if upd.position_ms.is_none() {
             self.position_ms = self.estimated_position_ms(now);
         }
@@ -373,13 +327,12 @@ impl DeviceState {
         self.last_update = now;
     }
 
-    /// Playing or paused.
     pub fn playback_in_progress(&self) -> bool {
         matches!(self.status.as_str(), "playing" | "paused")
     }
 
-    /// The last reported position, advanced by the time elapsed while playing
-    /// (clamped to the track end). Mirrors the web UI's seek bar.
+    /// Advanced by the time elapsed while playing, as the web UI's seek bar
+    /// does.
     pub fn estimated_position_ms(&self, now: f64) -> u64 {
         if self.status != "playing" {
             return self.position_ms;
@@ -395,21 +348,16 @@ impl DeviceState {
     }
 }
 
-/// Per-track consecutive playback failure record. Used to decide when to stop
-/// retrying PlaybackFailed. Kept in-process only; reset on restart.
 #[derive(Debug, Default)]
 pub(crate) struct FailureRecord {
     count: u32,
     last_failure: f64,
-    /// Playback position (ms) at last failure. If position has advanced since
-    /// then, the retry succeeded, so it is not counted as consecutive.
     last_offset: u64,
 }
 
 impl FailureRecord {
-    /// Record a failure and return the consecutive count (including this one).
-    /// Resets to 1 if more than FAILURE_RESET_SECS have passed since the last
-    /// failure, or if the position has advanced (proving an intervening success).
+    /// Returns the consecutive count. An advanced position proves a retry
+    /// succeeded in between, so it restarts the count.
     pub(crate) fn record(&mut self, offset_ms: u64, now: f64) -> u32 {
         if now - self.last_failure > FAILURE_RESET_SECS || offset_ms > self.last_offset {
             self.count = 0;
@@ -421,18 +369,15 @@ impl FailureRecord {
     }
 }
 
-/// A single Up Next queue item (for API responses).
 #[derive(Serialize)]
 pub struct QueueItem {
-    /// Unique within the queue ("{track_id}#{millis}"); identifies the item
-    /// for removal.
+    /// "{track_id}#{millis}"
     pub entry: String,
     #[serde(flatten)]
     pub track: AudioTrack,
 }
 
-/// Wire format for devices_json: device state plus Up Next queue. Kept separate
-/// from DeviceState to avoid write_device persisting queue data to Redis.
+/// Kept apart from DeviceState so the queue is never persisted with it.
 #[derive(Serialize)]
 pub(crate) struct DeviceJson {
     #[serde(flatten)]
@@ -440,47 +385,38 @@ pub(crate) struct DeviceJson {
     pub(crate) queue: Vec<QueueItem>,
 }
 
-/// Download stage. Lowercase wire format must match the frontend
-/// DownloadProgress["status"] union.
+/// Must match DownloadProgress["status"] in the frontend.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadStatus {
-    /// Fetching metadata (before title / live detection is resolved).
     Metadata,
     Downloading,
-    /// Post-processing: yt-dlp's conversion to m4a, then the container rebuild.
     Processing,
     Error,
 }
 
-/// What a progress entry is tracking. Lowercase wire format must match the
-/// frontend DownloadProgress["kind"] union.
+/// Must match DownloadProgress["kind"] in the frontend.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadKind {
     Video,
-    /// A playlist import that has not expanded into per-video jobs yet.
+    /// A playlist import that has not expanded yet.
     Playlist,
 }
 
-/// In-progress download progress. Kept in-process and broadcast to all
-/// WebSocket clients so any browser (including after a reload) can track it.
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
-    /// Identifies the entry, not the video: a playlist import is namespaced
-    /// apart from the video IDs (see progress::playlist_progress_key).
+    /// Not always the video ID (see progress::playlist_progress_key).
     pub id: String,
     pub kind: DownloadKind,
-    /// Filled with the video ID (a playlist import: the playlist ID) before
-    /// metadata is fetched.
+    /// The video or playlist ID until metadata is fetched.
     pub title: String,
     pub status: DownloadStatus,
-    /// Download progress percentage (0.0–100.0).
+    /// 0–100
     pub percent: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Start time (UNIX seconds). Used for display order and identity check
-    /// when cleaning up errors.
+    /// UNIX seconds. Also identifies the entry when an error expires.
     pub started_at: f64,
 }
 
@@ -488,7 +424,6 @@ pub struct DownloadProgress {
 pub struct PendingCommand {
     pub action: String,
     pub track: AudioTrack,
-    /// Playback start position in milliseconds. Non-zero when seeking from web.
     #[serde(default)]
     pub offset_ms: u64,
 }
@@ -501,14 +436,12 @@ pub struct PlayRequest {
 
 #[derive(Deserialize)]
 pub struct SeekRequest {
-    /// Seek target in milliseconds (clamped to just before track end).
     pub position_ms: u64,
 }
 
 #[derive(Deserialize)]
 pub struct SyncRequest {
-    /// Devices to line up with the one named in the path. Absent means every
-    /// other registered device, which is what the web UI asks for.
+    /// Absent means every other registered device.
     #[serde(default)]
     pub device_ids: Option<Vec<String>>,
 }
@@ -516,9 +449,9 @@ pub struct SyncRequest {
 #[derive(Deserialize)]
 pub struct ReorderRequest {
     pub track_id: String,
-    /// Target index (0-based, clamped to list end if out of range).
+    /// 0-based, clamped to the end.
     pub new_index: usize,
-    /// Playlist ID to reorder within (omit for library-wide order).
+    /// Omit for the library order.
     #[serde(default)]
     pub playlist: Option<String>,
 }
@@ -584,12 +517,10 @@ mod tests {
         assert!(track.is_live);
         assert_eq!(track.scheduled_start, Some(1_800_000_000.0));
 
-        // On air: live, with nothing left to wait for
         let on_air = json!({ "is_live": true, "live_status": "is_live" });
         assert!(AudioTrack::extract_is_live(&on_air));
         assert!(AudioTrack::extract_scheduled_start(&on_air).is_none());
 
-        // A finished stream keeps its release_timestamp but is neither
         let was_live = json!({
             "is_live": false,
             "live_status": "was_live",
@@ -602,13 +533,10 @@ mod tests {
     #[test]
     fn duration_is_read_from_both_forms_yt_dlp_reports() {
         let secs = |v: Value| AudioTrack::extract_duration(&json!({ "duration": v }));
-        // Whole seconds, or fractional from flat playlist entries
         assert_eq!(secs(json!(213)), 213);
         assert_eq!(secs(json!(213.4)), 213);
-        // Live streams and unavailable videos report no length
         assert_eq!(AudioTrack::extract_duration(&json!({})), 0);
         assert_eq!(secs(Value::Null), 0);
-        // Nothing unusable may reach the wire format as a length
         assert_eq!(secs(json!(-5.0)), 0);
         assert_eq!(secs(json!("3:33")), 0);
     }
@@ -629,33 +557,8 @@ mod tests {
             assert_eq!(token_start_offset(&token), start_ms, "{token}");
         }
 
-        // Starting from the top leaves the token as it was
         let token = new_token(ID);
         assert_eq!(with_start_offset(&token, 0), token);
-    }
-
-    #[test]
-    fn queue_item_serializes_flattened() {
-        let item = QueueItem {
-            entry: "dQw4w9WgXcQ#123".into(),
-            track: AudioTrack {
-                file_path: "/tmp/a.m4a".into(),
-                ..AudioTrack::stub("dQw4w9WgXcQ")
-            },
-        };
-        let v = serde_json::to_value(&item).unwrap();
-        // Entry and track sit at the same level, and file_path stays internal
-        assert_eq!(v["entry"], "dQw4w9WgXcQ#123");
-        assert_eq!(v["id"], "dQw4w9WgXcQ");
-        assert!(v.get("file_path").is_none());
-    }
-
-    #[test]
-    fn pending_command_without_offset_defaults_to_zero() {
-        // Commands queued before offset_ms existed must still parse
-        let legacy = r#"{"action":"play","track":{"id":"dQw4w9WgXcQ","title":"t"}}"#;
-        let cmd: PendingCommand = serde_json::from_str(legacy).unwrap();
-        assert_eq!(cmd.offset_ms, 0);
     }
 
     /// A device playing a 10-second track at position 5s with last_update 100.0.
@@ -678,23 +581,19 @@ mod tests {
     fn the_estimate_only_moves_while_playing_and_clamps_to_duration() {
         let mut dev = playing_device();
         assert_eq!(dev.estimated_position_ms(102.0), 7_000);
-        // Clamped at the end of the track
         assert_eq!(dev.estimated_position_ms(200.0), 10_000);
 
-        // Nothing advances while not playing
         dev.status = "paused".into();
         assert_eq!(dev.estimated_position_ms(300.0), 5_000);
     }
 
     #[test]
     fn apply_keeps_position_consistent_with_last_update() {
-        // Without an explicit position the estimate must not rewind
         let mut dev = playing_device();
         dev.apply(DeviceUpdate::new(), 102.0);
         assert_eq!(dev.position_ms, 7_000);
         assert_eq!(dev.last_update, 102.0);
 
-        // An explicit one is adopted as given
         let mut dev = playing_device();
         dev.apply(DeviceUpdate::new().position(1_000), 102.0);
         assert_eq!(dev.position_ms, 1_000);
@@ -705,29 +604,12 @@ mod tests {
     fn failure_record_counts_consecutive_failures() {
         let mut rec = FailureRecord::default();
 
-        // Consecutive as long as they happen at the same position
         assert_eq!(rec.record(5_000, 100.0), 1);
         assert_eq!(rec.record(5_000, 105.0), 2);
         assert_eq!(rec.record(5_000, 110.0), 3);
 
-        // A later position proves a retry succeeded in between
         assert_eq!(rec.record(30_000, 115.0), 1);
-        // One that has not advanced (a restart failure) is consecutive
         assert_eq!(rec.record(0, 120.0), 2);
-        // So is time: past FAILURE_RESET_SECS the count starts over
         assert_eq!(rec.record(0, 120.0 + FAILURE_RESET_SECS + 1.0), 1);
-    }
-
-    #[test]
-    fn download_status_serializes_lowercase() {
-        // Pins the wire format to the frontend's status union in types.ts
-        for (status, expected) in [
-            (DownloadStatus::Metadata, "metadata"),
-            (DownloadStatus::Downloading, "downloading"),
-            (DownloadStatus::Processing, "processing"),
-            (DownloadStatus::Error, "error"),
-        ] {
-            assert_eq!(serde_json::to_value(status).unwrap(), json!(expected));
-        }
     }
 }

@@ -1,5 +1,3 @@
-// Small inline icons shared across components.
-// Stroke-based icons use currentColor, so color is determined by CSS context.
 
 export function TrashIcon({ size = 16 }: { size?: number }) {
   return (
@@ -34,7 +32,6 @@ export function PauseIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-/** "Add to playlist" icon (list + plus) */
 export function AddToListIcon({ size = 16 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -43,7 +40,6 @@ export function AddToListIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-/** Drag-to-reorder grip (⋮⋮) */
 export function GripIcon({ size = 14 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">

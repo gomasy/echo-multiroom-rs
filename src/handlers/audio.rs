@@ -1,5 +1,4 @@
-//! Serving audio bytes: the cached file, the CDN relays for live streams and
-//! streamed tracks, and the signed URL the browser needs to play any of them.
+//! Serving audio: the cached file, the CDN relays, and their signed URLs.
 
 use super::{AppError, AppResult, track_or_404};
 use crate::state::{AUDIO_MIME, AppState, RelaySource, live_source, spawn_reader, stderr_snippet};
@@ -17,16 +16,12 @@ use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
-/// Read size for a served file. Each read is a blocking-pool hop, which
-/// ReaderStream's 4 KiB default makes far too many of.
+/// Each read is a blocking-pool hop, too many at ReaderStream's 4 KiB default.
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 const RELAY_REQUEST_BYTES: &str = "1048576";
 
-/// GET /api/audio/:id/stream
-///
-/// Streams the file with Range support (no full in-memory read). Echo devices
-/// issue repeated Range requests during playback.
+/// GET /api/audio/:id/stream (Range supported)
 pub async fn stream_audio(
     State(state): State<Arc<AppState>>,
     Path(audio_id): Path<String>,
@@ -49,8 +44,6 @@ pub async fn stream_audio(
         .map_or(ByteRange::Ignored, |r| parse_byte_range(r, total));
 
     if matches!(range, ByteRange::Unsatisfiable) {
-        // The current length goes back with the 416 so the client can reissue a
-        // range that exists rather than guess again.
         return Ok((
             StatusCode::RANGE_NOT_SATISFIABLE,
             [
@@ -92,8 +85,6 @@ pub async fn stream_audio(
 }
 
 /// GET /api/audio/:id/live
-///
-/// A live stream cannot be cached, so its CDN HLS URL is resolved per request.
 pub async fn live_audio(
     State(state): State<Arc<AppState>>,
     Path(audio_id): Path<String>,
@@ -108,15 +99,14 @@ pub async fn live_audio(
 
 #[derive(Deserialize)]
 pub struct RelayQuery {
-    /// Where in the track to start, in milliseconds.
+    /// Milliseconds into the track.
     #[serde(default)]
     start: u64,
 }
 
 /// GET /api/audio/:id/relay
 ///
-/// A streamed track's audio, relayed from the CDN. The client cannot seek the
-/// relay, so `start` is applied here as an ffmpeg input seek.
+/// The client cannot seek a relay, so `start` is applied here.
 pub async fn relay_audio(
     State(state): State<Arc<AppState>>,
     Path(audio_id): Path<String>,
@@ -143,19 +133,18 @@ pub async fn relay_audio(
     relay_as_adts(&source, Some(start_ms), Some(forget))
 }
 
-/// The kept relay source to drop if ffmpeg fails, so the retry resolves afresh.
+/// Drops the kept relay source if ffmpeg fails, so the retry resolves afresh.
 struct ForgetOnFailure {
     state: Arc<AppState>,
     video_id: String,
     url: String,
 }
 
-/// Stream `source` out through ffmpeg as ADTS AAC, which an Echo can play
-/// where it cannot play muxed HLS or a remote DASH container.
+/// Stream `source` through ffmpeg as ADTS AAC, which an Echo can play where it
+/// cannot play muxed HLS or a remote DASH container.
 ///
-/// `start_ms` is set for a finite (seekable) source: it reconnects, since
-/// ffmpeg reads only as fast as the Echo drains and the CDN may drop the idle
-/// connection, and seeks to the start when non-zero.
+/// `start_ms` is set for a finite source. It reconnects, as the CDN may drop a
+/// connection ffmpeg reads only as fast as the Echo drains.
 fn relay_as_adts(
     source: &RelaySource,
     start_ms: Option<u64>,
@@ -180,8 +169,7 @@ fn relay_as_adts(
     if !source.cookies.is_empty() {
         cmd.arg("-cookies").arg(&source.cookies);
     }
-    // ADTS carries only AAC, so anything else (Opus, or the "unknown" common in
-    // muxed HLS) is transcoded.
+    // ADTS carries only AAC, and muxed HLS often reports "unknown".
     let acodec = &source.acodec;
     let codec_args: &[&str] = if acodec.starts_with("mp4a") || acodec.starts_with("aac") {
         &["-c:a", "copy"]
@@ -208,8 +196,7 @@ fn relay_as_adts(
         .ok_or_else(|| AppError::internal("Failed to capture ffmpeg stdout"))?;
     let stderr = child.stderr.take().map(spawn_reader);
 
-    // The client leaving closes the pipe and ffmpeg exits via EPIPE; reaped
-    // here, with its stderr logged.
+    // The client leaving closes the pipe and ffmpeg exits via EPIPE.
     tokio::spawn(async move {
         let status = child.wait().await;
         let err = stderr_snippet(stderr).await;
@@ -218,7 +205,6 @@ fn relay_as_adts(
             Ok(status) => tracing::warn!("ffmpeg exited: {status}: {err}"),
             Err(e) => tracing::warn!("ffmpeg wait error: {e}"),
         }
-        // A broken pipe is the client leaving; anything else may be the source.
         if !err.is_empty()
             && !err.contains("Broken pipe")
             && let Some(f) = forget_on_failure
@@ -240,8 +226,7 @@ fn relay_as_adts(
 
 /// GET /api/audio/:id/url
 ///
-/// A signed stream URL for the browser preview player. This endpoint is subject
-/// to Bearer auth, so with API_TOKEN set third parties cannot mint signed URLs.
+/// A signed stream URL for the browser preview player.
 pub async fn audio_url(
     State(state): State<Arc<AppState>>,
     Path(audio_id): Path<String>,
@@ -251,18 +236,13 @@ pub async fn audio_url(
     Ok(Json(json!({ "url": url })))
 }
 
-/// What a request's Range header asks us to do.
 #[derive(Debug, PartialEq, Eq)]
 enum ByteRange {
-    /// Serve exactly these bytes (inclusive) as a 206.
+    /// Inclusive; served as a 206.
     Satisfiable { start: usize, end: usize },
-    /// A well-formed range that names no byte the file has. RFC 9110 §15.5.17
-    /// requires a 416 here rather than quietly serving something else.
+    /// Names no byte the file has: a 416 (RFC 9110 §15.5.17).
     Unsatisfiable,
-    /// Not a range we can act on. RFC 9110 §14.2 requires an unparsable Range
-    /// header to be ignored, so the whole file goes out as a 200. Multi-range
-    /// requests land here too: a 200 satisfies them, whereas answering with one
-    /// of the parts would not.
+    /// Unparsable or multi-range: the whole file as a 200 (RFC 9110 §14.2).
     Ignored,
 }
 
@@ -275,11 +255,10 @@ fn parse_byte_range(header: &str, total: usize) -> ByteRange {
     };
 
     if first.is_empty() {
-        // Suffix range (bytes=-N): the last N bytes.
+        // Suffix range: the last N bytes.
         let Ok(suffix_len) = last.parse::<usize>() else {
             return ByteRange::Ignored;
         };
-        // "the last zero bytes", and any suffix of an empty file, name nothing.
         if suffix_len == 0 || total == 0 {
             return ByteRange::Unsatisfiable;
         }
@@ -292,16 +271,13 @@ fn parse_byte_range(header: &str, total: usize) -> ByteRange {
     let Ok(start) = first.parse::<usize>() else {
         return ByteRange::Ignored;
     };
-    // An open-ended range runs to the end of the file; an explicit end past it
-    // is clamped rather than rejected.
     let end = if last.is_empty() {
         total.saturating_sub(1)
     } else {
         let Ok(end) = last.parse::<usize>() else {
             return ByteRange::Ignored;
         };
-        // last-byte-pos < first-byte-pos makes the spec invalid rather than
-        // merely unsatisfiable, so it is ignored instead of answered with a 416.
+        // Invalid rather than unsatisfiable.
         if end < start {
             return ByteRange::Ignored;
         }
@@ -323,18 +299,15 @@ mod tests {
 
     #[test]
     fn parses_byte_ranges() {
-        // Normal range, clamped end, start-only
         assert_eq!(parse_byte_range("bytes=0-99", 1000), served(0, 99));
         assert_eq!(parse_byte_range("bytes=900-1999", 1000), served(900, 999));
         assert_eq!(parse_byte_range("bytes=500-", 1000), served(500, 999));
-        // Suffix range: last N bytes
         assert_eq!(parse_byte_range("bytes=-100", 1000), served(900, 999));
         assert_eq!(parse_byte_range("bytes=-2000", 1000), served(0, 999));
     }
 
     #[test]
     fn ranges_outside_the_file_are_unsatisfiable() {
-        // A start at or past the end names no byte the file has
         assert_eq!(
             parse_byte_range("bytes=1000-", 1000),
             ByteRange::Unsatisfiable
@@ -343,9 +316,7 @@ mod tests {
             parse_byte_range("bytes=1000-1005", 1000),
             ByteRange::Unsatisfiable
         );
-        // "the last zero bytes" is well-formed and satisfies nothing
         assert_eq!(parse_byte_range("bytes=-0", 1000), ByteRange::Unsatisfiable);
-        // An empty file can satisfy no range at all
         assert_eq!(parse_byte_range("bytes=0-99", 0), ByteRange::Unsatisfiable);
         assert_eq!(parse_byte_range("bytes=0-", 0), ByteRange::Unsatisfiable);
         assert_eq!(parse_byte_range("bytes=-10", 0), ByteRange::Unsatisfiable);
@@ -353,13 +324,11 @@ mod tests {
 
     #[test]
     fn unparsable_ranges_are_ignored() {
-        // An inverted spec is invalid, not unsatisfiable: serve the whole file
         assert_eq!(parse_byte_range("bytes=5-2", 1000), ByteRange::Ignored);
         assert_eq!(parse_byte_range("items=0-99", 1000), ByteRange::Ignored);
         assert_eq!(parse_byte_range("bytes=abc-", 1000), ByteRange::Ignored);
         assert_eq!(parse_byte_range("bytes=0-abc", 1000), ByteRange::Ignored);
         assert_eq!(parse_byte_range("bytes=100", 1000), ByteRange::Ignored);
-        // Multi-range not supported (caller falls back to 200 full)
         assert_eq!(parse_byte_range("bytes=0-1,5-6", 1000), ByteRange::Ignored);
     }
 }

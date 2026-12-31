@@ -48,8 +48,7 @@ pub async fn upload_track(
         channel: query.channel,
         file_name: query.filename,
     };
-    // On its own task, so a client leaving now still gets its track and the
-    // progress entry is always closed.
+    // On its own task, so a client leaving now still gets its track.
     let worker = state.clone();
     let track =
         tokio::spawn(async move { worker.register_upload(upload, probed, info, &cancel).await })

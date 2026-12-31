@@ -1,5 +1,4 @@
-//! Building what goes back to Alexa: the response envelope, the speech it may
-//! carry, and the AudioPlayer directives that actually move playback.
+//! The response envelope, the speech, and the AudioPlayer directives.
 
 use super::ReqCtx;
 use super::next_up::NextUp;
@@ -10,7 +9,6 @@ pub(super) fn alexa_response(response: Value) -> Value {
     json!({ "version": "1.0", "response": response })
 }
 
-/// The bare acknowledgement for an event that needs no directive.
 pub(super) fn end_session() -> Value {
     alexa_response(json!({ "shouldEndSession": true }))
 }
@@ -25,16 +23,13 @@ pub(super) fn speech(text: &str, end_session: bool) -> Value {
     }))
 }
 
-/// Add spoken confirmation to a response that already carries a directive. An
-/// AudioPlayer.Play may be announced — Alexa speaks first and starts the audio
-/// after — which is what lets "playing X" answer a request that names X.
+/// Alexa speaks first and starts the audio after.
 pub(super) fn with_speech(mut resp: Value, text: &str) -> Value {
     resp["response"]["outputSpeech"] = json!({ "type": "PlainText", "text": text });
     resp
 }
 
-/// Response when playback cannot be switched. Requests that cannot carry speech
-/// (see ReqCtx::can_speak) get an empty response instead.
+/// Empty for requests that cannot carry speech (see ReqCtx::can_speak).
 pub(super) fn no_track_response(can_speak: bool, text: &str) -> Value {
     if can_speak {
         speech(text, true)
@@ -43,7 +38,6 @@ pub(super) fn no_track_response(can_speak: bool, text: &str) -> Value {
     }
 }
 
-/// Update device status and return an AudioPlayer.Stop directive.
 pub(super) async fn stop_directive(ctx: &ReqCtx<'_>, status: &str) -> Value {
     ctx.state
         .update_device(&ctx.device_id, DeviceUpdate::new().status(status))
@@ -54,8 +48,8 @@ pub(super) async fn stop_directive(ctx: &ReqCtx<'_>, status: &str) -> Value {
     }))
 }
 
-/// Start `next` now, replacing whatever is playing, and reflect it in the
-/// device state right away rather than waiting for PlaybackStarted.
+/// Start `next` now, replacing whatever is playing. The device state reflects
+/// it without waiting for PlaybackStarted.
 pub(super) async fn play_directive(ctx: &ReqCtx<'_>, next: &NextUp) -> Value {
     ctx.state
         .update_device(
@@ -70,24 +64,21 @@ pub(super) async fn play_directive(ctx: &ReqCtx<'_>, next: &NextUp) -> Value {
     play_response(ctx, next, None)
 }
 
-/// Start `track` from `offset_ms` because the user asked for it, which earns
-/// it a fresh retry budget.
+/// A play the user asked for, which earns a fresh retry budget.
 pub(super) async fn play_explicit(ctx: &ReqCtx<'_>, track: AudioTrack, offset_ms: u64) -> Value {
     ctx.state.clear_playback_failures(&ctx.device_id).await;
     play_directive(ctx, &NextUp::at(track, offset_ms)).await
 }
 
-/// Build an AudioPlayer.Play response: ENQUEUE after `enqueue_after`, or
-/// REPLACE_ALL without it. An ENQUEUE leaves the device state alone —
-/// PlaybackStarted reflects it once playback actually begins.
+/// ENQUEUE after `enqueue_after`, or REPLACE_ALL without it.
 pub(super) fn play_response(ctx: &ReqCtx<'_>, next: &NextUp, enqueue_after: Option<&str>) -> Value {
     let NextUp {
         track,
         offset_ms,
         token,
     } = next;
-    // The Echo cannot seek a relay: the URL starts there instead, and the
-    // token records it (see `with_start_offset`).
+    // The Echo cannot seek a relay: the URL starts there instead (see
+    // `with_start_offset`).
     let (relay_start, echo_offset) = if track.streamed {
         (*offset_ms, 0)
     } else {

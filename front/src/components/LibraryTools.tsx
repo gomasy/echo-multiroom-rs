@@ -12,7 +12,6 @@ import { formatBytes } from "../format";
 import { t, tFmt } from "../i18n";
 import type { CacheStatus } from "../types";
 
-/** Hand a string to the browser as a file download. */
 function saveAs(text: string, name: string) {
   const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
   const link = document.createElement("a");
@@ -27,7 +26,7 @@ interface Props {
   showToast: (msg: string) => void;
 }
 
-/** Cache upkeep and library backup. Collapsed until asked for, which keeps the cache scan off the page load. */
+/** Collapsed until asked for, which keeps the cache scan off the page load. */
 export function LibraryTools({ onUnauthorized, showToast }: Props) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<CacheStatus | null>(null);
@@ -46,10 +45,8 @@ export function LibraryTools({ onUnauthorized, showToast }: Props) {
     if (next) void load();
   }
 
-  /** Disable the panel for the duration of `action`, reporting what it throws. */
   const busyWhile = (action: () => Promise<void>) => withBusy(setBusy, showToast, action);
 
-  /** Run an action that reports a message and changes what the panel shows. */
   function run(action: () => Promise<{ message?: string }>, fallback: string) {
     return busyWhile(async () => {
       const data = await action();

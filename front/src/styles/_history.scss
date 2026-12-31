@@ -97,7 +97,6 @@
   @include center(12px);
   margin-top: 14px;
 
-  // Highlighted while a drag hovers the button.
   .btn.drag-over {
     border-color: var(--accent);
     color: var(--accent);

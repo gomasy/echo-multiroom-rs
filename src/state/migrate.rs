@@ -33,9 +33,8 @@ const RENAME_SCRIPT: &str = r"
     return redis.call('RENAMENX', KEYS[1], KEYS[2])
 ";
 
-/// Rename the keys left under the former name; TTLs are kept. Must run before
-/// anything else reads Redis, and an error must stop the startup: a new library
-/// would otherwise take the names the old one is to move to.
+/// Must run before anything else reads Redis, and an error must stop the
+/// startup: a new library would take the names the old one is to move to.
 pub(super) async fn migrate_legacy_keys(conn: &mut ConnectionManager) -> redis::RedisResult<()> {
     // Collected first, since renaming mid-scan can make SCAN miss keys.
     let mut found = Vec::new();

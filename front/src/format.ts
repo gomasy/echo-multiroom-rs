@@ -14,7 +14,6 @@ export function formatDuration(seconds?: number): string {
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
-/** Bytes in the largest unit that still leaves a number worth reading. */
 export function formatBytes(bytes: number): string {
   let value = bytes;
   let unit = 0;

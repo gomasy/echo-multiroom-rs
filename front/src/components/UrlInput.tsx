@@ -17,8 +17,8 @@ interface Props {
 
 const SCHEME_RE = /^[a-z][a-z\d+.-]*:\/\//i;
 /**
- * Only decides the button label and paste auto-submit. The authoritative check
- * is classify_url() in src/state/url.rs — keep the host list in sync with it.
+ * Decides the button label and paste auto-submit. The authoritative check is in
+ * src/state/url.rs; keep the host list in sync.
  */
 const SUPPORTED_HOSTS = new Set([
   "youtube.com",
@@ -68,7 +68,7 @@ export function UrlInput({ onExtract, onUploaded, onUnauthorized, showToast }: P
 
   const isUrl = isSupportedUrl(value);
 
-  /** Drop any in-flight search so a late response cannot overwrite newer results. */
+  /** A late response must not overwrite newer results. */
   function cancelSearch() {
     searchRef.current?.abort();
     searchRef.current = null;
@@ -82,8 +82,7 @@ export function UrlInput({ onExtract, onUploaded, onUnauthorized, showToast }: P
       return;
     }
     if (isSupportedUrl(trimmed)) {
-      // The server displays the request in the list below, so the box is
-      // freed at once.
+      // The server displays the request in the list below.
       if (!onExtract(trimmed, stream)) return;
       cancelSearch();
       setValue("");

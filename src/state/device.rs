@@ -1,5 +1,5 @@
-//! Per-device state: what each Echo is playing, the command waiting for it to
-//! connect, and its Up Next queue.
+//! Per-device state: what each Echo is playing, its pending command, and its Up
+//! Next queue.
 
 use super::model::{
     AudioTrack, DeviceJson, DeviceState, DeviceUpdate, PendingCommand, QueueItem, WriteOutcome,
@@ -13,7 +13,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-/// Pending command TTL in seconds (expired by Redis key TTL).
 const PENDING_TTL_SECS: u64 = 600;
 
 /// Store a pending command only while the device is still registered.
@@ -31,9 +30,8 @@ static QUEUE_PLAY_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
     )
 });
 
-/// Append to an Up Next queue only while the device is still registered. RPUSH
-/// creates the list key implicitly, so an unguarded append would orphan a queue
-/// for a device that no longer exists.
+/// Append to an Up Next queue only while the device is still registered, as
+/// RPUSH would create a queue for a deleted one.
 /// KEYS: devices hash, queue key. ARGV: device id, queue entry.
 /// Returns 1 when appended, 0 when the device is unknown.
 static PUSH_QUEUE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
@@ -114,8 +112,7 @@ impl AppState {
         dev
     }
 
-    /// Apply an update to a device. Returns false if the device is not
-    /// registered, so callers needing a 404 don't have to read it first.
+    /// Returns false if the device is not registered.
     pub async fn update_device(&self, device_id: &str, upd: DeviceUpdate) -> bool {
         let Some(mut dev) = self.get_device(device_id).await else {
             return false;
@@ -125,7 +122,6 @@ impl AppState {
         true
     }
 
-    /// Whether a device is registered, without paying to deserialize it.
     pub async fn device_exists(&self, device_id: &str) -> bool {
         let mut conn = self.redis.clone();
         redis_or!(
@@ -162,8 +158,8 @@ impl AppState {
         Some(device)
     }
 
-    /// Record a playback failure with its position and return the consecutive
-    /// failure count for this track (including the current one).
+    /// Returns the consecutive failure count for this track, including this
+    /// one.
     pub async fn record_playback_failure(
         &self,
         device_id: &str,
@@ -180,7 +176,6 @@ impl AppState {
             .record(offset_ms, now_f64())
     }
 
-    /// Discard a device's failure records (next failure starts counting from 1).
     pub async fn clear_playback_failures(&self, device_id: &str) {
         self.playback_failures.lock().await.remove(device_id);
     }
@@ -202,7 +197,7 @@ impl AppState {
                 .remove(&id)
                 .unwrap_or_default()
                 .into_iter()
-                // Hide entries whose referenced track is gone (peek_queue cleans them up later)
+                // peek_queue cleans these up later
                 .filter_map(|entry| {
                     let track = tracks.get(token_track_id(&entry)).cloned()?;
                     Some(QueueItem { entry, track })
@@ -218,8 +213,6 @@ impl AppState {
         Value::Object(map)
     }
 
-    /// Read every device's queue in one pipeline round-trip. On error each
-    /// device gets an empty queue, matching the per-device fallback.
     pub(super) async fn queues_for(
         &self,
         device_ids: impl Iterator<Item = &String>,
@@ -238,8 +231,8 @@ impl AppState {
         ids.into_iter().cloned().zip(queues).collect()
     }
 
-    /// Update the copy of a track that device states hold of their current
-    /// track, which is what a resume plays.
+    /// Update the copy each device state holds of its current track, which is
+    /// what a resume plays.
     pub(crate) async fn refresh_current_tracks(&self, tracks: &[AudioTrack]) {
         let updated = |dev: &DeviceState| {
             let current = dev.current_track.as_ref()?;
@@ -262,8 +255,6 @@ impl AppState {
         }
     }
 
-    /// Queue playback for a device. [`WriteOutcome::Gone`] means the device is
-    /// not registered; the check and the write share one Redis script.
     pub async fn queue_play(
         &self,
         device_id: &str,
@@ -303,7 +294,6 @@ impl AppState {
             return WriteOutcome::Gone;
         }
 
-        // An explicit play from the web UI earns the track fresh retries
         self.clear_playback_failures(device_id).await;
         // Aligned to the queued start offset, which Resume and the web UI read
         if let Some(mut dev) = dev {
@@ -317,7 +307,6 @@ impl AppState {
         WriteOutcome::Written
     }
 
-    /// Consume a queued command (atomic get+delete via GETDEL; expiry is handled by Redis TTL).
     pub async fn take_pending(&self, device_id: &str) -> Option<PendingCommand> {
         let mut conn = self.redis.clone();
         let result = conn
@@ -326,7 +315,6 @@ impl AppState {
         Self::parse_pending(device_id, result)
     }
 
-    /// Peek at a queued command without consuming it (use take_pending to consume).
     pub async fn peek_pending(&self, device_id: &str) -> Option<PendingCommand> {
         let mut conn = self.redis.clone();
         let result = conn.get::<_, Option<String>>(pending_key(device_id)).await;
@@ -357,8 +345,6 @@ impl AppState {
         );
     }
 
-    /// Append a track to the device's Up Next queue. [`WriteOutcome::Gone`]
-    /// means the device is not registered.
     pub async fn push_queue(&self, device_id: &str, track_id: &str) -> WriteOutcome {
         let mut conn = self.redis.clone();
         match PUSH_QUEUE_SCRIPT
@@ -378,9 +364,8 @@ impl AppState {
         }
     }
 
-    /// Peek at the front of the queue as (entry, track) without consuming.
-    /// Entries whose referenced track is confirmed deleted are removed and the
-    /// next entry is checked. On Redis error, fall back to None (don't remove).
+    /// The front of the queue as (entry, track). Entries whose track is
+    /// confirmed deleted are dropped on the way.
     pub async fn peek_queue(&self, device_id: &str) -> Option<(String, AudioTrack)> {
         let mut conn = self.redis.clone();
         loop {
@@ -393,7 +378,7 @@ impl AppState {
             match self.try_get_track(token_track_id(&entry)).await {
                 Ok(Some(track)) => return Some((entry, track)),
                 Ok(None) => {
-                    // If removal failed, don't loop — retry on the next peek
+                    // Don't loop if the removal failed
                     if !self.remove_queue_entry(device_id, &entry).await {
                         return None;
                     }
@@ -403,8 +388,7 @@ impl AppState {
         }
     }
 
-    /// Remove one entry by value (LREM). Returns false if not found. Entries are
-    /// unique, so no index is needed and concurrent consumption doesn't conflict.
+    /// Returns false if not found.
     pub async fn remove_queue_entry(&self, device_id: &str, entry: &str) -> bool {
         let mut conn = self.redis.clone();
         redis_or!(

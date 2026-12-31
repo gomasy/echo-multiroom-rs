@@ -12,13 +12,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// TTL for signed stream URLs. URLs are issued at playback start and reused
-/// for Range requests throughout long tracks, so the TTL must be generous.
+/// Generous, since one URL serves the Range requests of a whole long track.
 const STREAM_URL_TTL_SECS: u64 = 24 * 3600;
 
-/// The one path that accepts `?token=`. main.rs registers the route from this
-/// constant so a rename cannot silently disable query-token auth; it must also
-/// match the URL built by useWebSocket() in front/src/hooks.ts.
+/// The one path that accepts `?token=`. Must match useWebSocket() in
+/// front/src/hooks.ts.
 pub const WS_PATH: &str = "/ws";
 
 pub async fn require_token(
@@ -28,15 +26,13 @@ pub async fn require_token(
 ) -> Response {
     let path = request.uri().path();
 
-    // Alexa webhook relies on skill signature verification, not Bearer auth
+    // Verified by Amazon's signature instead.
     if path == "/alexa" {
         return next.run(request).await;
     }
 
-    // Echo devices cannot attach Authorization headers, so stream URLs are
-    // authenticated by HMAC-signed query parameters (exp & sig) instead. The
-    // signature is required whether or not API_TOKEN is set: these two endpoints
-    // stay closed even when the rest of the API is open.
+    // Echo devices cannot send headers, so audio URLs carry a signature, which
+    // is required even without an API_TOKEN.
     if let Some(audio_id) = audio_endpoint_id(path) {
         let ok = verify_stream_query(&state.stream_secret, audio_id, request.uri().query())
             || state
@@ -76,27 +72,22 @@ fn bearer_token_eq(request: &Request, expected: &str) -> bool {
         .is_some_and(|token| constant_time_eq(token, expected))
 }
 
-/// A fresh 256-bit signing key, hex-encoded, for when no API_TOKEN supplies one.
-/// `None` if the OS entropy source fails; the caller reports that rather than
-/// fall back to a guessable key.
+/// A fresh hex-encoded 256-bit key. `None` if the OS entropy source fails.
 pub fn random_secret() -> Option<String> {
     let mut bytes = [0u8; 32];
     openssl::rand::rand_bytes(&mut bytes).ok()?;
     Some(hex(&bytes))
 }
 
-/// Generate a signed query string ("exp=...&sig=...") for stream URLs.
+/// "exp=...&sig=..." for stream URLs.
 fn stream_query(secret: &str, audio_id: &str) -> String {
-    // exp = 0 (unreadable clock) yields an already-expired URL, which is the
-    // safe outcome: playback fails rather than the URL never expiring.
+    // An unreadable clock yields an already-expired URL.
     let exp = now_secs().map_or(0, |now| now + STREAM_URL_TTL_SECS);
     let sig = sign(secret, audio_id, exp);
     format!("exp={exp}&sig={sig}")
 }
 
-/// Build a signed stream path for a track, `secret` being
-/// [`AppState::stream_secret`]. Neither Echo nor the browser audio element can
-/// attach Authorization headers, so playback URLs rely on this signature.
+/// A track's signed stream path, `secret` being [`AppState::stream_secret`].
 /// `start_ms` (read by /relay only) is unsigned: it grants nothing extra.
 pub fn stream_path(secret: &str, track: &AudioTrack, start_ms: u64) -> String {
     let audio_id = &track.id;
@@ -117,9 +108,8 @@ pub fn stream_path(secret: &str, track: &AudioTrack, start_ms: u64) -> String {
 }
 
 /// Whether `?token=` authenticates this request. Only the WebSocket handshake
-/// qualifies — the browser WebSocket API cannot attach headers. Accepting it
-/// everywhere would spread the token into proxy logs, browser history and
-/// Referer headers for requests that have no need for it.
+/// qualifies, as browsers cannot attach headers to it; elsewhere the token
+/// would leak into logs and history.
 fn verify_query_token(expected: &str, path: &str, query: Option<&str>) -> bool {
     path == WS_PATH
         && query_param(query, "token").is_some_and(|token| constant_time_eq(&token, expected))
@@ -132,7 +122,7 @@ fn verify_stream_query(secret: &str, audio_id: &str, query: Option<&str>) -> boo
     let Some(sig) = query_param(query, "sig") else {
         return false;
     };
-    // An unreadable clock fails closed: no expiry can be trusted
+    // An unreadable clock fails closed.
     now_secs().is_some_and(|now| exp >= now) && constant_time_eq(&sign(secret, audio_id, exp), &sig)
 }
 
@@ -149,9 +139,6 @@ fn sign(secret: &str, audio_id: &str, exp: u64) -> String {
     hex(&mac.finalize().into_bytes())
 }
 
-/// Lowercase hex in a single allocation. An Echo re-verifies its signed URL on
-/// every Range request during a track, so this runs far more often than the one
-/// signature per playback that produced it.
 fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -162,8 +149,8 @@ fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// The track ID from "/api/audio/{id}/{stream,live,relay}". Must match the
-/// routes in main.rs and [`stream_path`].
+/// The track ID in an audio path. Must match the routes in main.rs and
+/// [`stream_path`].
 fn audio_endpoint_id(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("/api/audio/")?;
     rest.strip_suffix("/stream")
@@ -171,8 +158,7 @@ fn audio_endpoint_id(path: &str) -> Option<&str> {
         .or_else(|| rest.strip_suffix("/relay"))
 }
 
-/// Extract a value from a query string. Percent-decodes %XX sequences so that
-/// tokens encoded by the client's encodeURIComponent match correctly.
+/// A percent-decoded query parameter.
 fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<Cow<'a, str>> {
     query?.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -216,7 +202,7 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
-/// Seconds since the UNIX epoch, or `None` if the system clock predates 1970.
+/// `None` if the clock predates 1970.
 fn now_secs() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -230,11 +216,8 @@ mod tests {
 
     #[test]
     fn hex_pads_every_byte_to_two_digits() {
-        // A dropped leading zero would shorten the signature without failing
-        // the round-trip tests.
         assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
         assert_eq!(hex(&[]), "");
-        // SHA-256 is 32 bytes, so every signature is 64 characters wide
         assert_eq!(sign("secret", "abc123", 0).len(), 64);
     }
 
@@ -242,10 +225,8 @@ mod tests {
     fn a_signed_stream_query_verifies_only_as_issued() {
         let q = stream_query("secret", "abc123");
         assert!(verify_stream_query("secret", "abc123", Some(&q)));
-        // Neither another track nor another secret may reuse it
         assert!(!verify_stream_query("secret", "other", Some(&q)));
         assert!(!verify_stream_query("wrong", "abc123", Some(&q)));
-        // Both parameters are required
         assert!(!verify_stream_query("secret", "abc123", None));
         assert!(!verify_stream_query("secret", "abc123", Some("exp=123")));
         assert!(!verify_stream_query(
@@ -262,7 +243,6 @@ mod tests {
         let q = format!("exp={exp}&sig={}", sign("secret", "abc123", exp));
         assert!(!verify_stream_query("secret", "abc123", Some(&q)));
 
-        // Extending exp invalidates the signature
         let future = now + 100;
         let q = format!("exp={future}&sig={}", sign("secret", "abc123", exp));
         assert!(!verify_stream_query("secret", "abc123", Some(&q)));
@@ -270,7 +250,6 @@ mod tests {
 
     #[test]
     fn stream_path_is_always_signed() {
-        // An API_TOKEN and a generated key alike produce a verifiable signature
         for secret in ["secret", &random_secret().expect("entropy is available")] {
             for (is_live, streamed, endpoint) in [
                 (false, false, "stream"),
@@ -306,11 +285,9 @@ mod tests {
     fn query_token_is_accepted_only_on_the_ws_path() {
         let q = Some("token=secret");
         assert!(verify_query_token("secret", "/ws", q));
-        // Every other endpoint must use the Authorization header
         assert!(!verify_query_token("secret", "/api/tracks", q));
         assert!(!verify_query_token("secret", "/api/play", q));
         assert!(!verify_query_token("secret", "/ws/", q));
-        // Wrong or missing token is still rejected on /ws
         assert!(!verify_query_token("secret", "/ws", Some("token=wrong")));
         assert!(!verify_query_token("secret", "/ws", None));
     }

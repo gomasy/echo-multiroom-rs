@@ -54,7 +54,6 @@ body {
   margin-bottom: 12px;
 }
 
-// Shared by now playing, history and search results.
 .live-badge {
   @include badge;
   background: var(--accent);
@@ -69,8 +68,7 @@ body {
   padding: 0 4px;
 }
 
-// A registered track whose cached audio is gone: playable nowhere until it is
-// downloaded again. Sits beside the LIVE badge, so it borrows its geometry.
+// A registered track whose cached audio is gone.
 .missing-badge {
   @include badge;
   background: var(--red-tint);

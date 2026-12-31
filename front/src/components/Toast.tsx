@@ -12,7 +12,6 @@ const FADE_MS = 300;
 
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  /** Pending dismissal timers, cancelled on unmount. */
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   useEffect(

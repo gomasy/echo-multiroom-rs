@@ -2,10 +2,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 // Scroll speed for overflowing text (px/s)
 const SCROLL_SPEED = 30;
-// Fraction of the animation timeline used for scrolling (rest is pause at each end)
+// Fraction of the animation spent scrolling; the rest is the pause at each end
 const SCROLL_RATIO = 0.66;
-// Width of the right-edge fade mask (must match .marquee.overflowing in styles/_marquee.scss).
-// Extra scroll distance ensures trailing characters don't hide under the fade.
+// Must match the fade mask of .marquee.overflowing in styles/_marquee.scss.
 const FADE_WIDTH = 16;
 
 interface Props {
@@ -13,10 +12,7 @@ interface Props {
   className?: string;
 }
 
-/**
- * Spotify-style back-and-forth scrolling for text that overflows its container.
- * Width is always determined by the container; text length never expands the layout.
- */
+/** Scrolls text that overflows its container back and forth. */
 export function ScrollingText({ text, className }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);

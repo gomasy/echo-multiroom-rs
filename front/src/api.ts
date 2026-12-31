@@ -5,10 +5,7 @@ export const PER_PAGE = 10;
 
 let apiToken = localStorage.getItem("api_token");
 
-/**
- * Thrown on a 401. Callers that already react via onUnauthorized (auth modal)
- * can use this to avoid also showing a redundant error toast.
- */
+/** Thrown on a 401, after onUnauthorized has opened the auth modal. */
 export class UnauthorizedError extends Error {}
 
 export function getToken(): string | null {
@@ -23,7 +20,6 @@ export function setToken(token: string) {
 function authHeaders(): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
   if (apiToken) h["Authorization"] = `Bearer ${apiToken}`;
-  // Lets the server localize API messages.
   h["X-App-Lang"] = lang;
   return h;
 }
@@ -33,8 +29,7 @@ async function authFetch(
   options: RequestInit = {},
   onUnauthorized?: () => void,
 ): Promise<Response> {
-  // Copied rather than assigned into `options`, which belongs to the caller: a
-  // reused request must not inherit an earlier token.
+  // Copied: a reused request must not inherit an earlier token.
   const res = await fetch(url, {
     ...options,
     headers: { ...authHeaders(), ...(options.headers as Record<string, string>) },
@@ -46,10 +41,7 @@ async function authFetch(
   return res;
 }
 
-/**
- * Perform an authFetch and throw t(errorKey) on a non-OK response, or
- * t(conflictKey) on a 409 when one is given.
- */
+/** Throws t(errorKey) on a non-OK response, or t(conflictKey) on a 409 when given. */
 async function authOk(
   url: string,
   errorKey: string,
@@ -63,14 +55,12 @@ async function authOk(
   return res;
 }
 
-/** Request options for a JSON body. */
 const json = (body: unknown, method = "POST"): RequestInit => ({
   method,
   body: JSON.stringify(body),
 });
 
-// Path builders for the resources addressed by ID. Routed through here so no
-// call site can forget to escape an ID into the URL.
+// All call sites build paths here, so none can forget to escape an ID.
 const playlistPath = (playlistId: string) =>
   `/api/playlists/${encodeURIComponent(playlistId)}`;
 const trackPath = (trackId: string) => `/api/tracks/${encodeURIComponent(trackId)}`;
@@ -80,7 +70,7 @@ export async function deleteTrack(trackId: string, onUnauthorized?: () => void):
   await authOk(trackPath(trackId), "history.deleteFailed", { method: "DELETE" }, onUnauthorized);
 }
 
-/** For the endpoints that name a playlist, where a 409 means the name is taken. */
+/** A 409 means the name is taken. */
 function playlistNameOk(
   url: string,
   errorKey: string,
@@ -90,7 +80,6 @@ function playlistNameOk(
   return authOk(url, errorKey, options, onUnauthorized, "api.playlistNameTaken");
 }
 
-/** authOk that parses the response body as JSON. */
 async function authJson<T>(
   url: string,
   errorKey: string,
@@ -100,7 +89,6 @@ async function authJson<T>(
   return (await authOk(url, errorKey, options, onUnauthorized)).json();
 }
 
-/** POST `{ track_ids }`, the body of every bulk track endpoint. */
 function postTrackIds<T>(
   url: string,
   errorKey: string,
@@ -110,7 +98,6 @@ function postTrackIds<T>(
   return authJson(url, errorKey, json({ track_ids: trackIds }), onUnauthorized);
 }
 
-/** POST a track and the devices it is for. */
 function postTrackToDevices(
   url: string,
   errorKey: string,
@@ -264,7 +251,7 @@ export async function bulkDeleteTracks(
   return postTrackIds("/api/tracks/bulk-delete", "api.bulkDeleteFailed", trackIds, onUnauthorized);
 }
 
-/** Start a background re-fetch of the given tracks' metadata; `total` is how many. */
+/** `total` is how many tracks will be refreshed. */
 export async function refreshTracksMetadata(
   trackIds: string[],
   onUnauthorized?: () => void,
@@ -272,7 +259,7 @@ export async function refreshTracksMetadata(
   return postTrackIds("/api/tracks/refresh-metadata", "api.refreshMetadataFailed", trackIds, onUnauthorized);
 }
 
-/** Start downloading the streamed tracks among those given; `total` is how many. */
+/** Applies to the streamed tracks among those given; `total` is how many. */
 export async function downloadTracks(
   trackIds: string[],
   onUnauthorized?: () => void,
@@ -280,7 +267,7 @@ export async function downloadTracks(
   return postTrackIds("/api/tracks/download", "api.downloadTracksFailed", trackIds, onUnauthorized);
 }
 
-/** Turn the cached tracks among those given into streamed ones, deleting their files. */
+/** Applies to the cached tracks among those given, deleting their files. */
 export async function releaseTracks(
   trackIds: string[],
   onUnauthorized?: () => void,
@@ -288,11 +275,7 @@ export async function releaseTracks(
   return postTrackIds("/api/tracks/release", "api.releaseTracksFailed", trackIds, onUnauthorized);
 }
 
-/**
- * Add the videos a playlist's YouTube source has gained; `total` is how many
- * (zero: up to date). `stream` registers them without downloading. A 409
- * means an import into the playlist is still running.
- */
+/** `total` is how many videos are new. A 409 means an import into the playlist is still running. */
 export async function syncPlaylist(
   playlistId: string,
   stream: boolean,
@@ -338,12 +321,11 @@ export async function searchYouTube(
   return data.results ?? [];
 }
 
-/** Uploads cannot be downloaded again. */
 export function isUpload(track: Track): boolean {
   return track.id.startsWith("upload.");
 }
 
-/** Register an audio file as a track. A blank title is left to the file's tags. */
+/** A blank title is left to the file's tags. */
 export async function uploadTrack(
   file: File,
   title: string,
@@ -436,7 +418,7 @@ export async function clearQueue(
   );
 }
 
-/** Line every other device up with this one; the empty body asks for "all the others". */
+/** The empty body asks for all the others. */
 export async function syncDevices(
   deviceId: string,
   onUnauthorized?: () => void,
@@ -466,7 +448,6 @@ export async function cleanupCache(
   );
 }
 
-/** Start re-downloading the tracks whose cached audio is gone. */
 export async function repairCache(
   onUnauthorized?: () => void,
 ): Promise<{ message?: string }> {
@@ -478,7 +459,7 @@ export async function repairCache(
   );
 }
 
-/** The export document as text: it is on its way to a file. */
+/** As text: it is on its way to a file. */
 export async function exportLibrary(onUnauthorized?: () => void): Promise<string> {
   return (
     await authOk("/api/library/export", "api.exportFailed", {}, onUnauthorized)

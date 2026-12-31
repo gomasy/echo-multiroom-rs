@@ -129,9 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/library/import", post(handlers::import_library))
         .route("/alexa", post(handlers::alexa_webhook))
         .route(auth::WS_PATH, get(handlers::ws_upgrade))
-        // route_layer only wraps the routes above it: the static files merged
-        // below stay public so the login prompt can load. Anything touching
-        // user data must be registered above this layer.
+        // Only the routes above are wrapped: the static files stay public so
+        // the login prompt can load.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,
@@ -147,7 +146,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("  Redis    = {}", redact_url(&redis_url));
     println!("  Web UI   → http://localhost:{}", addr.port());
     println!("  Alexa    → POST /alexa");
-    // Printing the value makes a typo visible at startup.
     match alexa::skill_id() {
         Some(id) => println!("  Skill ID = {id}"),
         None => println!("  Skill ID → any (set ALEXA_SKILL_ID to restrict)"),
@@ -169,8 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal() {
-    // Registration failure degrades to Ctrl-C only: `None` leaves the branch
-    // below disabled.
+    // Without SIGTERM, `None` disables the branch below and leaves Ctrl-C.
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .inspect_err(|e| tracing::warn!("Cannot listen for SIGTERM: {e}; Ctrl-C only"))
         .ok();
@@ -209,12 +206,10 @@ mod tests {
             redact_url("redis://user:pass@localhost:6379/0"),
             "redis://***@localhost:6379/0"
         );
-        // Redis URLs usually carry the password with no username at all
         assert_eq!(
             redact_url("redis://:pass@localhost:6379/0"),
             "redis://***@localhost:6379/0"
         );
-        // Neither a missing path nor a TLS scheme may let credentials through
         assert_eq!(
             redact_url("rediss://user:pass@localhost:6379"),
             "rediss://***@localhost:6379"

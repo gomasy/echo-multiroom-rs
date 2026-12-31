@@ -1,6 +1,5 @@
-// Single source of truth for the palette and the dimensions. The Sass
-// variables are authoritative; the custom properties below exist for the
-// values that have to be read at runtime.
+// The Sass variables are authoritative; the custom properties exist for values
+// read at runtime.
 
 $bg:        #0a0a0a;
 $surface:   #161616;

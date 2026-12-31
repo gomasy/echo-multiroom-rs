@@ -1,5 +1,5 @@
-//! What the AudioPlayer reports back once a directive has gone out: that
-//! playback started, finished, stopped, is nearly done, or failed.
+//! What the AudioPlayer reports back: started, finished, stopped, nearly done,
+//! or failed.
 
 use super::ReqCtx;
 use super::next_up::{NextUp, queued_or_auto_next};
@@ -10,17 +10,12 @@ use crate::state::{
 };
 use serde_json::Value;
 
-/// Maximum retries for the same track on PlaybackFailed before marking as error.
 const MAX_PLAYBACK_RETRIES: u32 = 3;
 
-/// What an AudioPlayer event reports, read once in [`on_audio_event`].
 struct AudioEvent<'a> {
-    /// The AudioPlayer token, which is also the queue entry for a
-    /// queue-sourced play (see [`NextUp`]).
+    /// Also the queue entry for a queue-sourced play (see [`NextUp`]).
     token: &'a str,
-    /// The track the token names, whether or not it is still registered.
     track_id: &'a str,
-    /// Playback position in the track, in milliseconds.
     offset: u64,
 }
 
@@ -55,7 +50,7 @@ pub(super) async fn on_audio_event(ctx: &ReqCtx<'_>, event_type: &str, body: &Va
         }
         "AudioPlayer.PlaybackNearlyFinished" => {
             // Pending is left for PlaybackStarted to consume, so a discarded
-            // ENQUEUE loses nothing and a replayed event is idempotent.
+            // ENQUEUE loses nothing.
             if let Some(next) = queued_or_auto_next(ctx, event.token, true).await {
                 tracing::info!(
                     "Enqueueing next track '{}' on {}",
@@ -78,10 +73,8 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
     let state = ctx.state;
     let device_id = &ctx.device_id;
 
-    // An auto-continued track (loop/shuffle ENQUEUE) whose mode was switched to
-    // "off" in the meantime is stopped here: NearlyFinished often fires right
-    // after playback starts, so the check at ENQUEUE time is not enough.
-    // playback_mode_is_off errs towards NOT stopping on a Redis error.
+    // NearlyFinished often fires right after a track starts, so the mode may
+    // have been switched off since the ENQUEUE.
     if is_auto_token(event.token) && state.playback_mode_is_off().await {
         tracing::info!(
             "Stopping auto-continued track on {} (playback mode is off)",
@@ -90,8 +83,6 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
         return stop_directive(ctx, "idle").await;
     }
     tracing::info!("Playback started: {}", ctx.log_id());
-    // A seek-based ENQUEUE can start from a non-zero offset, so the position
-    // comes from the event rather than being assumed to be zero.
     let mut upd = DeviceUpdate::new().status("playing").position(event.offset);
     if let Some(track) = state.get_track(event.track_id).await {
         upd = upd.track(track);
@@ -107,31 +98,25 @@ async fn on_playback_started(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>) -> Value 
     {
         state.clear_pending(device_id).await;
     }
-    // A queue-sourced play is consumed by value match here rather than at
-    // ENQUEUE time, so a discarded directive loses no track and a replayed
-    // event consumes nothing twice. Pending and auto tokens match no entry.
+    // Consumed here rather than at ENQUEUE, so a discarded directive loses no
+    // track. Pending and auto tokens match no entry.
     state.remove_queue_entry(device_id, event.token).await;
 
     end_session()
 }
 
-/// The device could not play `event.token`. A track that has since been deleted
-/// leaves the device idle, an ended live stream is normal termination and
-/// advances like PlaybackFinished, and anything else is retried a few times
-/// before the device is marked as errored.
+/// The device could not play `event.token`: a deleted track leaves it idle, an
+/// ended live stream advances like PlaybackFinished, and anything else is
+/// retried before the device is marked errored.
 async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Value) -> Value {
     let state = ctx.state;
     let device_id = &ctx.device_id;
     let err = &body["request"]["error"];
 
-    // Consume a queue-sourced entry so an unplayable item (an ended live
-    // stream, say) cannot block the tracks behind it.
+    // An unplayable item must not block the tracks behind it.
     state.remove_queue_entry(device_id, event.token).await;
 
-    // A track confirmed gone was deleted mid-playback: nothing is wrong with
-    // the device, so it is parked idle. try_get_track, because a Redis error
-    // must not read as "deleted" — that case takes the retry path, which marks
-    // the device errored.
+    // try_get_track, because a Redis error must not read as "deleted".
     let track = match state.try_get_track(event.track_id).await {
         Ok(Some(track)) => Some(track),
         Ok(None) => {
@@ -152,8 +137,6 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
         }
     };
 
-    // An ended live stream surfaces as PlaybackFailed; it advances like
-    // PlaybackFinished.
     if let Some(track) = track.as_ref().filter(|t| t.is_live) {
         tracing::info!(
             "Live stream '{}' ended on {} ({:?})",
@@ -162,10 +145,8 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
             err
         );
         mark_idle(ctx).await;
-        // No auto-selecting another live stream: it may have ended too, and a
-        // chain of failures would follow. An explicit pending command is still
-        // tried once — it survives a failure, and the same-track exclusion
-        // stops it from retrying forever.
+        // No auto-selecting another live stream, which may have ended too. The
+        // same-track exclusion keeps a pending command from retrying forever.
         if let Some(next) = queued_or_auto_next(ctx, event.token, false)
             .await
             .filter(|next| next.track.id != event.track_id)
@@ -173,8 +154,6 @@ async fn on_playback_failed(ctx: &ReqCtx<'_>, event: &AudioEvent<'_>, body: &Val
             return play_directive(ctx, &next).await;
         }
     } else {
-        // Transient failures (network drops) are retried; only an exhausted
-        // retry budget marks the device as errored.
         if let Some(resp) = retry_playback(ctx, body, event.token, track, err).await {
             return resp;
         }
@@ -197,9 +176,8 @@ async fn mark_idle(ctx: &ReqCtx<'_>) {
         .await;
 }
 
-/// Build a retry directive for PlaybackFailed. None when the track cannot be
-/// resolved, the situation does not warrant a retry, or consecutive failures
-/// exceed MAX_PLAYBACK_RETRIES — the caller marks the device errored.
+/// A retry directive, or None when it is not warranted or consecutive failures
+/// exceed MAX_PLAYBACK_RETRIES.
 async fn retry_playback(
     ctx: &ReqCtx<'_>,
     body: &Value,
@@ -211,15 +189,13 @@ async fn retry_playback(
     let cps = &body["request"]["currentPlaybackState"];
     let failed_current = cps["token"].as_str() == Some(token);
 
-    // An ENQUEUE'd next track that failed while nothing is playing is not
-    // retried: the REPLACE_ALL would resume playback the user had stopped.
+    // The REPLACE_ALL would resume playback the user had stopped.
     if !failed_current && cps["playerActivity"].as_str() != Some("PLAYING") {
         return None;
     }
 
-    // The measured position for the track that was playing; for one that never
-    // started, the pending command's offset, so a web seek is preserved and
-    // PlaybackStarted still recognizes the pending it satisfies.
+    // A track that never started keeps the pending command's offset, so a web
+    // seek survives and PlaybackStarted still recognizes it.
     let offset_ms = if failed_current {
         track_offset(token, cps)
     } else {
@@ -246,9 +222,8 @@ async fn retry_playback(
         err
     );
 
-    // The auto-continuation marker only carries forward while playback has not
-    // progressed: resuming a partially played track is not a new
-    // auto-continuation and must not be stopped by a mode switched to "off".
+    // Resuming a partially played track is not a new auto-continuation, so the
+    // marker is dropped once playback has progressed.
     let retry = NextUp {
         token: if is_auto_token(token) && offset_ms == 0 {
             auto_token(&track.id)
@@ -259,8 +234,7 @@ async fn retry_playback(
         offset_ms,
     };
 
-    // Retried as an ENQUEUE when it was the next track that failed, so the one
-    // still playing is not interrupted.
+    // The track still playing is not interrupted.
     if !failed_current {
         let current = cps["token"].as_str()?;
         return Some(play_response(ctx, &retry, Some(current)));

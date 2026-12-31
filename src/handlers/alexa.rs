@@ -1,5 +1,4 @@
-//! The Alexa skill webhook. Both the verification and the skill logic live in
-//! [`crate::alexa`]; this is only the HTTP edge that runs them in order.
+//! The HTTP edge of the Alexa skill (see [`crate::alexa`]).
 
 use super::{AppError, AppResult};
 use crate::alexa::{handle_alexa, verify_application_id, verify_request, verify_timestamp};
@@ -13,15 +12,12 @@ use std::sync::Arc;
 
 /// POST /alexa
 ///
-/// Not behind Bearer auth — instead, Amazon's signature verification confirms
-/// the request genuinely originates from Alexa. Returns 400 on verification
-/// failure per Amazon's specification.
+/// Returns 400 on verification failure per Amazon's specification.
 pub async fn alexa_webhook(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Json<Value>> {
-    // The reason is logged; the sender is told only that verification failed.
     let reject = |e| {
         tracing::warn!("Rejected Alexa request: {e}");
         AppError::bad_request("Request verification failed")

@@ -1,21 +1,5 @@
-//! HTTP and WebSocket request handlers.
-//!
-//! Every route registered in main.rs resolves to one of these. The handlers are
-//! grouped by subject into sibling modules, mirroring the split in [`crate::state`]:
-//!
-//! - [`audio`] — serving audio bytes to Echo devices and the browser
-//! - [`search`] — YouTube search
-//! - [`tracks`] — the audio library: listing, ordering, deletion, metadata
-//! - [`uploads`] — adding a track from an uploaded audio file
-//! - [`playlists`] — named playlists and their membership
-//! - [`devices`] — device state, playback commands, Up Next queues
-//! - [`cache`] — the state of the audio cache, and repairing it
-//! - [`library`] — exporting and importing the library structure
-//! - [`alexa`] — the Alexa skill webhook
-//! - [`ws`] — the WebSocket push channel
-//!
-//! What the modules share — the error type, the "resolve or 404" lookups and
-//! the response locale — lives here.
+//! HTTP and WebSocket request handlers, grouped by subject as [`crate::state`]
+//! is.
 
 mod alexa;
 mod audio;
@@ -108,7 +92,6 @@ impl IntoResponse for AppError {
     }
 }
 
-/// Body shared by every endpoint that acts on a set of tracks.
 #[derive(Deserialize)]
 pub struct TrackIdsRequest {
     track_ids: Vec<String>,
@@ -116,7 +99,7 @@ pub struct TrackIdsRequest {
 
 impl TrackIdsRequest {
     /// The requested tracks that exist, in the order asked for and without
-    /// repeats, resolved in one HMGET.
+    /// repeats.
     pub(crate) async fn known_ids(&self, state: &AppState) -> Vec<String> {
         self.known_ids_where(state, |_| true).await
     }
@@ -136,8 +119,6 @@ impl TrackIdsRequest {
     }
 }
 
-/// Turn a guarded write's outcome into a handler result: a vanished target is
-/// a 404, a failed write a 500.
 pub(crate) fn written_or_err(
     outcome: WriteOutcome,
     gone: &'static str,
@@ -172,7 +153,6 @@ pub(crate) async fn playlist_or_404(state: &AppState, playlist_id: &str) -> AppR
     }
 }
 
-/// The reply of an endpoint that started a background job over `total` items.
 pub(crate) fn job_started(total: usize, message: &str) -> Json<Value> {
     Json(json!({ "status": "ok", "total": total, "message": message }))
 }

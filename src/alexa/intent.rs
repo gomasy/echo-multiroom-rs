@@ -1,6 +1,4 @@
-//! The commands a person gives: spoken intents, and the touch controls on an
-//! Echo Show or the buttons on a remote, which arrive as a different request
-//! type but mean the same things.
+//! Spoken intents, and the touch and remote controls that mean the same.
 
 use super::ReqCtx;
 use super::next_up::{NextUp, pending_or_queue_next, playing_context_token};
@@ -45,8 +43,7 @@ pub(super) async fn on_intent(ctx: &ReqCtx<'_>, body: &Value) -> Value {
 
         "AMAZON.RepeatIntent" => set_mode(ctx, "repeat_one").await,
 
-        // Each "off" only leaves the modes it names; shuffle falls back to
-        // playing in order rather than to silence.
+        // Each "off" only leaves the modes it names.
         "AMAZON.ShuffleOffIntent" => leave_mode(ctx, &["shuffle"], "loop").await,
 
         "AMAZON.LoopOffIntent" => leave_mode(ctx, &["loop", "repeat_one"], "off").await,
@@ -57,8 +54,6 @@ pub(super) async fn on_intent(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     }
 }
 
-/// Play the library track a spoken phrase names, on the device that heard it.
-/// Nothing close enough plays nothing at all.
 async fn play_named_track(ctx: &ReqCtx<'_>, query: &str) -> Value {
     let locale = &ctx.locale;
     if query.is_empty() {
@@ -76,8 +71,7 @@ async fn play_named_track(ctx: &ReqCtx<'_>, query: &str) -> Value {
     with_speech(resp, &t!("alexa_playing", locale = locale, title = title))
 }
 
-/// Switch the selection scope to the playlist a spoken phrase names and start
-/// it from the top, so what follows the first track comes from that playlist.
+/// Make the named playlist the selection scope and start it from the top.
 async fn play_named_playlist(ctx: &ReqCtx<'_>, name: &str) -> Value {
     let locale = &ctx.locale;
     if name.is_empty() {
@@ -114,8 +108,7 @@ async fn play_named_playlist(ctx: &ReqCtx<'_>, name: &str) -> Value {
     )
 }
 
-/// Set the global playback mode and confirm it by speech alone, so the track
-/// carries on.
+/// Confirmed by speech alone, so the track carries on.
 async fn set_mode(ctx: &ReqCtx<'_>, mode: &str) -> Value {
     let locale = &ctx.locale;
     let said = match mode {
@@ -152,7 +145,7 @@ async fn start_over(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     play_explicit(ctx, track, 0).await
 }
 
-/// What Alexa filled a slot with, trimmed; empty when it heard nothing usable.
+/// A slot's trimmed value; empty when Alexa heard nothing usable.
 fn slot_value<'a>(body: &'a Value, name: &str) -> &'a str {
     body["request"]["intent"]["slots"][name]["value"]
         .as_str()
@@ -160,9 +153,8 @@ fn slot_value<'a>(body: &'a Value, name: &str) -> &'a str {
         .trim()
 }
 
-/// Explicit "next track" skip. Priority: pending → "next up" queue → playback
-/// scope order (random for shuffle). Advances even when playback mode is "off"
-/// since this is an explicit user command.
+/// Pending → "next up" queue → playback scope order, even when the mode is
+/// "off".
 async fn skip_next(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     ctx.state.clear_playback_failures(&ctx.device_id).await;
     let current_token = playing_context_token(ctx, body).await;
@@ -174,7 +166,7 @@ async fn skip_next(ctx: &ReqCtx<'_>, body: &Value) -> Value {
             .skip_next_track(token_track_id(&current_token))
             .await
             .map(NextUp::fresh),
-        // Queue state unconfirmed; stay on the current track to be safe
+        // Queue state unconfirmed
         Err(()) => None,
     };
     match next {
@@ -183,8 +175,6 @@ async fn skip_next(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     }
 }
 
-/// Explicit "previous track" skip (previous in scope order; wraps from first
-/// to last).
 async fn skip_prev(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     ctx.state.clear_playback_failures(&ctx.device_id).await;
     let current_token = playing_context_token(ctx, body).await;
@@ -198,8 +188,7 @@ async fn skip_prev(ctx: &ReqCtx<'_>, body: &Value) -> Value {
     }
 }
 
-/// Touch controls on Echo Show or physical remote buttons. The response cannot
-/// include speech — only AudioPlayer directives are valid.
+/// Touch controls and remote buttons. The response cannot include speech.
 pub(super) async fn on_playback_controller(
     ctx: &ReqCtx<'_>,
     event_type: &str,

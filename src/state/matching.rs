@@ -1,19 +1,14 @@
-//! Matching a spoken phrase against the text the library stores.
-//!
-//! Alexa hands over what it heard, not what was typed: no punctuation, spacing
-//! by its own rules, and casing that means nothing. So neither side is compared
-//! as written — both are folded down to the characters that carry the name, and
-//! the score says how much of one the other accounts for.
+//! Matching a spoken phrase against the text the library stores. Alexa's
+//! punctuation, spacing and casing mean nothing, so both sides are folded
+//! first.
 
-/// The score of a field that is the query and nothing else. Named because
-/// callers short-circuit on it: nothing can beat an exact match in its tier.
+/// Callers short-circuit on it: nothing beats an exact match in its tier.
 pub(super) const EXACT: u32 = 100;
 
-/// How well `field` answers a query already reduced by [`fold`]: the whole
-/// name, the start of it, or a mention inside. `None` when unrelated.
+/// How well `field` answers a query already reduced by [`fold`].
 pub(super) fn match_score(field: &str, folded_query: &str) -> Option<u32> {
     let field = fold(field);
-    // An empty query would otherwise be a prefix of everything.
+    // It would be a prefix of everything.
     if folded_query.is_empty() || field.is_empty() {
         return None;
     }
@@ -28,8 +23,7 @@ pub(super) fn match_score(field: &str, folded_query: &str) -> Option<u32> {
     }
 }
 
-/// Reduce a string to its lowercase letters and digits: punctuation and
-/// spacing never agree between a written title and speech recognition.
+/// Lowercase letters and digits only.
 pub(super) fn fold(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
@@ -37,9 +31,7 @@ pub(super) fn fold(s: &str) -> String {
         .collect()
 }
 
-/// The highest-scoring item, or None if `score` answers for none. Ties go to
-/// the earliest, so a phrase always resolves to the same thing in the caller's
-/// order.
+/// Ties go to the earliest, so a phrase always resolves to the same item.
 pub(super) fn best_scored<T>(
     items: impl IntoIterator<Item = T>,
     score: impl Fn(&T) -> Option<u32>,
@@ -63,7 +55,6 @@ pub(super) fn best_scored<T>(
 mod tests {
     use super::*;
 
-    /// Score a field against an unfolded query, as the callers' own folding does.
     fn score(field: &str, query: &str) -> Option<u32> {
         match_score(field, &fold(query))
     }
@@ -79,7 +70,6 @@ mod tests {
 
     #[test]
     fn separators_and_case_do_not_decide_a_match() {
-        // Punctuation the speaker never uttered, and spacing neither side agrees on
         assert_eq!(
             score("【MV】Hello, World! - Official", "hello world"),
             Some(50)
@@ -91,10 +81,8 @@ mod tests {
     #[test]
     fn unrelated_text_scores_nothing() {
         assert_eq!(score("Never Gonna Give You Up", "bohemian"), None);
-        // An empty or punctuation-only query must not match everything
         assert_eq!(score("anything", ""), None);
         assert_eq!(score("anything", "?!"), None);
-        // Nor may an empty field be matched by a real query
         assert_eq!(score("", "anything"), None);
     }
 
@@ -108,7 +96,6 @@ mod tests {
             }),
             Some("bb")
         );
-        // Items the scorer declines are passed over entirely
         assert_eq!(best_scored(items, |s| (*s == "d").then_some(1)), Some("d"));
         assert_eq!(best_scored(items, |_| None), None);
         assert_eq!(best_scored(Vec::<&str>::new(), |_| Some(1)), None);

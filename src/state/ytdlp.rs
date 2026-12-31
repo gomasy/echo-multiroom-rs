@@ -1,8 +1,4 @@
-//! Running yt-dlp.
-//!
-//! Every invocation goes through here so the stdio setup, the process group
-//! used for cancellation, and the bounded pipe draining cannot drift apart
-//! between call sites.
+//! Running yt-dlp. Every invocation goes through here.
 
 use serde_json::Value;
 use std::process::Stdio;
@@ -11,20 +7,13 @@ use tokio::process::Command;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 
-/// Per-item timeout for metadata fetches to prevent yt-dlp from stalling.
 const METADATA_TIMEOUT_SECS: u64 = 30;
-/// Grace period for draining yt-dlp's pipes after it exits. Descendants can
-/// inherit the pipes and hold them open, so the drain needs its own bound.
+/// Descendants can inherit the pipes and hold them open after yt-dlp exits.
 const OUTPUT_DRAIN_GRACE_SECS: u64 = 5;
-/// Give yt-dlp and its ffmpeg descendants a short chance to exit cleanly before
-/// killing the whole process group.
+/// Time to exit cleanly before SIGKILL.
 const PROCESS_TERMINATE_GRACE_MILLIS: u64 = 500;
-/// Prefix added via --progress-template to distinguish progress lines.
 pub(crate) const PROGRESS_PREFIX: &str = "__progress__ ";
 
-/// Failure of a yt-dlp-backed operation. Cancellation is a separate variant
-/// rather than a recognizable message so callers cannot mistake a user-visible
-/// error for a stop request (or the reverse) by comparing strings.
 #[derive(Debug)]
 pub enum DownloadError {
     Cancelled,
@@ -32,7 +21,6 @@ pub enum DownloadError {
 }
 
 impl DownloadError {
-    /// `Err(Cancelled)` once `cancel` has fired.
     pub(crate) fn check(cancel: &CancellationToken) -> Result<(), Self> {
         if cancel.is_cancelled() {
             Err(Self::Cancelled)
@@ -41,8 +29,6 @@ impl DownloadError {
         }
     }
 
-    /// Prefix a failure with context. Cancellation carries no message, so it
-    /// passes through untouched.
     pub(crate) fn context(self, context: &str) -> Self {
         match self {
             Self::Cancelled => Self::Cancelled,
@@ -76,8 +62,7 @@ fn snippet(s: &str) -> String {
     s.chars().take(300).collect()
 }
 
-/// A failed child's stderr, drained, lossily decoded, trimmed and bounded for
-/// an error message. `None` reports as no output.
+/// Drained, trimmed and bounded for an error message.
 pub(crate) async fn stderr_snippet(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> String {
     let buf = match task {
         Some(task) => drain_output(task).await.unwrap_or_default(),
@@ -86,9 +71,7 @@ pub(crate) async fn stderr_snippet(task: Option<tokio::task::JoinHandle<Vec<u8>>
     snippet(String::from_utf8_lossy(&buf).trim())
 }
 
-/// Extract the percentage from a yt-dlp progress line (PROGRESS_PREFIX + " 23.4%" etc.).
-/// Returns None for non-progress lines or indeterminate values ("N/A" / non-finite),
-/// since f64::parse accepts "nan"/"inf" which become null in JSON.
+/// None for non-progress lines and non-finite values, which JSON cannot carry.
 pub(crate) fn parse_progress_percent(line: &str) -> Option<f64> {
     let rest = line.strip_prefix(PROGRESS_PREFIX)?;
     rest.trim()
@@ -99,18 +82,13 @@ pub(crate) fn parse_progress_percent(line: &str) -> Option<f64> {
         .filter(|p: &f64| p.is_finite())
 }
 
-/// Run yt-dlp and return stdout on success within the timeout.
-/// On failure or timeout, return an error message (including stderr snippet).
+/// stdout on success within the timeout, else a message with a stderr snippet.
 pub async fn run_yt_dlp(args: &[&str], timeout: time::Duration) -> Result<Vec<u8>, String> {
-    // Uncancellable without a token, so DownloadError::Cancelled is unreachable
-    // and flattening to a message loses nothing.
     run_yt_dlp_cancellable(args, timeout, None)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// As `run_yt_dlp`, but a cancelled token stops the process group and returns
-/// `DownloadError::Cancelled`.
 pub(crate) async fn run_yt_dlp_cancellable(
     args: &[&str],
     timeout: time::Duration,
@@ -148,9 +126,8 @@ pub(crate) async fn run_yt_dlp_cancellable(
         WaitOutcome::Exited(result) => {
             result.map_err(|e| format!("Failed to wait for yt-dlp: {e}"))?
         }
-        // A timeout and a stop share one teardown: kill the whole process
-        // group, then abandon the pipes rather than wait for an EOF a
-        // descendant that inherited them can delay indefinitely.
+        // Abandon the pipes: a descendant that inherited them can delay EOF
+        // indefinitely.
         stopped => {
             stop_yt_dlp(&mut child).await;
             stdout_task.abort();
@@ -176,11 +153,8 @@ pub(crate) async fn run_yt_dlp_cancellable(
     Ok(stdout)
 }
 
-/// Spawn yt-dlp with no stdin and both output streams piped.
-///
-/// Its own process group is what makes cancellation reliable: yt-dlp spawns
-/// ffmpeg for post-processing, and signalling the group reaches the whole tree
-/// rather than leaving an orphan writing to the staging directory.
+/// Spawned in its own process group, so that signals also reach the ffmpeg it
+/// starts.
 pub(crate) fn spawn_yt_dlp<I, S>(args: I) -> std::io::Result<tokio::process::Child>
 where
     I: IntoIterator<Item = S>,
@@ -204,8 +178,7 @@ async fn wait_for_cancellation(cancel: Option<&CancellationToken>) {
 }
 
 fn signal_yt_dlp_group(pid: u32, signal: libc::c_int) {
-    // spawn_yt_dlp puts yt-dlp in a process group whose ID is its PID. A
-    // negative target sends the signal to yt-dlp and descendants such as ffmpeg.
+    // The group ID is yt-dlp's PID; a negative target signals the group.
     let result = unsafe { libc::kill(-(pid as libc::pid_t), signal) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
@@ -218,8 +191,8 @@ fn signal_yt_dlp_group(pid: u32, signal: libc::c_int) {
 pub(crate) async fn stop_yt_dlp(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id() {
         signal_yt_dlp_group(pid, libc::SIGTERM);
-        // Do not reap the group leader during this grace period. Keeping its PID
-        // reserved prevents a recycled process group from receiving SIGKILL.
+        // Not reaped during the grace period: the reserved PID keeps SIGKILL
+        // from reaching a recycled group.
         time::sleep(time::Duration::from_millis(PROCESS_TERMINATE_GRACE_MILLIS)).await;
         signal_yt_dlp_group(pid, libc::SIGKILL);
     } else if let Err(e) = child.start_kill() {
@@ -230,16 +203,13 @@ pub(crate) async fn stop_yt_dlp(child: &mut tokio::process::Child) {
     }
 }
 
-/// Stop draining a pipe whose output is no longer wanted. The task would
-/// otherwise linger until EOF, which a surviving descendant can delay.
 pub(crate) fn abort_reader(task: Option<tokio::task::JoinHandle<Vec<u8>>>) {
     if let Some(task) = task {
         task.abort();
     }
 }
 
-/// Drain a pipe into a buffer on its own task. Reading the pipes concurrently
-/// is what keeps a chatty child from blocking on a full pipe.
+/// On its own task, so a chatty child never blocks on a full pipe.
 pub(crate) fn spawn_reader<R>(mut pipe: R) -> tokio::task::JoinHandle<Vec<u8>>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
@@ -251,8 +221,6 @@ where
     })
 }
 
-/// Await a pipe-drain task, giving up after the grace period so a descendant
-/// holding the pipe open cannot block the caller forever.
 async fn drain_output(mut task: tokio::task::JoinHandle<Vec<u8>>) -> Option<Vec<u8>> {
     let grace = time::Duration::from_secs(OUTPUT_DRAIN_GRACE_SECS);
     match time::timeout(grace, &mut task).await {
@@ -264,7 +232,6 @@ async fn drain_output(mut task: tokio::task::JoinHandle<Vec<u8>>) -> Option<Vec<
     }
 }
 
-/// Fetch metadata JSON via yt-dlp (no download).
 pub(crate) async fn fetch_metadata(
     url: &str,
     cancel: Option<&CancellationToken>,
@@ -301,7 +268,6 @@ mod tests {
             parse_progress_percent(&format!("{PROGRESS_PREFIX}100.0%")),
             Some(100.0)
         );
-        // Ignore lines with indeterminate percentage or non-progress output
         assert_eq!(
             parse_progress_percent(&format!("{PROGRESS_PREFIX}N/A")),
             None
@@ -310,7 +276,6 @@ mod tests {
             parse_progress_percent("[download] Destination: x.m4a"),
             None
         );
-        // Reject non-finite values accepted by f64::parse (they become null in JSON)
         assert_eq!(
             parse_progress_percent(&format!("{PROGRESS_PREFIX}nan%")),
             None
@@ -323,8 +288,6 @@ mod tests {
 
     #[test]
     fn adding_context_leaves_cancellation_recognizable() {
-        // Callers wrap yt-dlp failures with their own context. A stop request
-        // must survive that untouched, or it gets shown to the user as an error.
         let cancelled = DownloadError::Cancelled.context("Failed to expand playlist");
         assert!(matches!(cancelled, DownloadError::Cancelled));
 

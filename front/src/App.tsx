@@ -24,7 +24,7 @@ export function App() {
   const [devices, setDevices] = useState<Record<string, Device>>({});
   const [tracksVersion, setTracksVersion] = useState(0);
   const [initialTracks, setInitialTracks] = useState<TracksPage | null>(null);
-  /** Whether an init frame was already handled: only the first can be answered by the REST snapshot. */
+  /** Only the first init frame can be answered by the REST snapshot. */
   const seenInit = useRef(false);
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>("off");
@@ -91,7 +91,6 @@ export function App() {
     showToast(`${name}: ${tFmt("common.importStarted", { total })}`);
   }, [showToast]);
 
-  /** Drop the REST snapshot and re-fetch the visible page. */
   const refreshTracks = useCallback(() => {
     setInitialTracks(null);
     setTracksVersion((v) => v + 1);
@@ -107,8 +106,7 @@ export function App() {
     onVersion: setVersion,
     onConnectedChange: setConnected,
     onInitTracks: (rev) => {
-      // The REST snapshot is current only for the first init with a matching
-      // revision; anything else (including every reconnect) needs a fetch.
+      // Any other init, including every reconnect, needs a fetch.
       const snapshotIsCurrent =
         !seenInit.current && initialTracks !== null && initialTracks.rev === rev;
       seenInit.current = true;
@@ -126,7 +124,7 @@ export function App() {
     onPlaylistImportStarted: handlePlaylistImportStarted,
   });
 
-  /** Send a command, toasting when the socket is down. Returns whether it went out. */
+  /** Returns whether the command went out. */
   function send(msg: Record<string, unknown>): boolean {
     if (sendMessage(msg)) return true;
     showToast(t("common.notConnected"));
@@ -156,8 +154,6 @@ export function App() {
   function handleAuthenticated(data: TracksPage | null) {
     setShowAuth(false);
     if (data) {
-      // A snapshot fetched just before the socket opens can answer the init
-      // frame exactly as the one from the initial page load does.
       setInitialTracks(data);
       seenInit.current = false;
     }

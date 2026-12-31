@@ -1,10 +1,4 @@
-//! Shared application state.
-//!
-//! `AppState` owns the Redis connection, the WebSocket broadcast channel and
-//! the in-process bookkeeping that outlives a single request (download
-//! progress, per-video extract slots, playback failure counters). Its methods
-//! are grouped by subject into sibling modules, each contributing its own
-//! `impl AppState` block:
+//! Shared application state. Each module contributes its own `impl AppState`:
 //!
 //! - [`model`] — wire types, and the tokens identifying a queued play
 //! - [`track`] — the audio library: registration, ordering, selection
@@ -76,7 +70,6 @@ pub(crate) const REDIS_KEY_ACTIVE_PLAYLIST: &str = "multiroom:active_playlist";
 pub(crate) const REDIS_KEY_DEVICES: &str = "multiroom:devices";
 pub(crate) const REDIS_KEY_PLAYBACK_MODE: &str = "multiroom:playback_mode";
 pub(crate) const REDIS_KEY_PLAYLISTS: &str = "multiroom:playlists";
-/// Playlist tab order; see `in_display_order`.
 pub(crate) const REDIS_KEY_PLAYLISTS_ORDER: &str = "multiroom:playlists_order";
 pub(crate) const REDIS_KEY_SLEEP_TIMER: &str = "multiroom:sleep_timer";
 const REDIS_KEY_STREAM_SECRET: &str = "multiroom:stream_secret";
@@ -89,13 +82,12 @@ const REDIS_PLAYLIST_SEEN_PREFIX: &str = "multiroom:playlist_seen";
 /// token, so playback events can match and consume entries by value.
 const REDIS_QUEUE_PREFIX: &str = "multiroom:queue";
 
-/// Cached audio format extension. Must be kept in sync with AUDIO_MIME.
+/// Must be kept in sync with AUDIO_MIME.
 pub(crate) const AUDIO_EXT: &str = "m4a";
 pub const AUDIO_MIME: &str = "audio/mp4";
 
-/// Log the result of a fire-and-forget Redis command. A macro so the awaited
-/// result is bound before the format arguments are built: `fmt::Arguments` is
-/// not `Send`.
+/// Log a failed Redis command. A macro, as `fmt::Arguments` held across the
+/// await would not be `Send`.
 macro_rules! warn_redis {
     ($what:literal, $result:expr) => {{
         let result: redis::RedisResult<()> = $result;
@@ -106,9 +98,8 @@ macro_rules! warn_redis {
 }
 pub(crate) use warn_redis;
 
-/// The counterpart to [`warn_redis`] for results with a value: what Redis
-/// returned, or `$fallback` with the error logged. Only where the fallback is
-/// merely worse, not wrong.
+/// The value Redis returned, or `$fallback` with the error logged. Only where
+/// the fallback is merely worse, not wrong.
 macro_rules! redis_or {
     ($what:literal, $result:expr, $fallback:expr) => {
         match $result {
@@ -134,9 +125,8 @@ pub(crate) fn playlist_key(playlist_id: &str) -> String {
     format!("{REDIS_PLAYLIST_PREFIX}:{playlist_id}")
 }
 
-/// The stream URL signing key when API_TOKEN supplies none, shared through
-/// Redis so signed URLs survive a restart. A Redis failure degrades to a
-/// process-private key.
+/// The generated signing key, shared through Redis so signed URLs survive a
+/// restart. A Redis failure degrades to a process-private key.
 async fn shared_stream_secret(conn: &mut ConnectionManager, fresh: String) -> String {
     use redis::AsyncCommands;
 
@@ -167,42 +157,30 @@ pub struct AppState {
     pub tx: broadcast::Sender<String>,
     pub cache_dir: PathBuf,
     pub api_token: Option<String>,
-    /// HMAC key for signed stream URLs: API_TOKEN when set, otherwise a key
-    /// shared through Redis.
+    /// API_TOKEN when set, otherwise a key shared through Redis.
     pub stream_secret: String,
-    /// Track restoration from audio_cache is in progress.
     restoring: AtomicBool,
-    /// Serializes modifications to the order lists (multiroom:tracks_order,
-    /// playlist track lists, multiroom:playlists_order) so reorder's
-    /// read-then-replace and extract/remove's LPUSH/LREM don't interleave.
+    /// Serializes changes to the order lists, so a reorder's read-then-replace
+    /// does not interleave with other writes.
     order_lock: Mutex<()>,
-    /// Serializes playlist name checks with their writes, so two playlists
-    /// cannot end up sharing a name.
+    /// Serializes playlist name checks with their writes.
     playlist_name_lock: Mutex<()>,
     /// Playlists an import or sync worker is currently filling.
     importing: std::sync::Mutex<HashSet<String>>,
-    /// Per-video coordination between downloads, metadata refreshes and a
-    /// deletion of the track they register (see [`ExtractSlot`]). An entry
-    /// lives only while one of those is in flight.
+    /// See [`ExtractSlot`].
     extract_slots: Mutex<HashMap<String, Arc<ExtractSlot>>>,
-    /// In-progress download progress (video ID → progress). In-process only;
-    /// lost on restart (clients re-sync via the init snapshot).
     downloads: Mutex<HashMap<String, DownloadProgress>>,
-    /// Shared cancellation generation. Cancelling swaps this token so work
-    /// already in progress stops while subsequently started work is unaffected.
+    /// Cancelling swaps this token, so work started afterwards is unaffected.
     download_cancel: Mutex<CancellationToken>,
-    /// Per-device per-track consecutive playback failure records (see
-    /// record_playback_failure). Tracked per-track so interleaved failures from
-    /// the current and ENQUEUE'd next track don't reset each other's count.
+    /// By device, then track: failures of the current and the enqueued track
+    /// must not reset each other's count.
     playback_failures: Mutex<HashMap<String, HashMap<String, FailureRecord>>>,
-    /// Resolved CDN sources of streamed tracks (video ID → source), kept until
-    /// shortly before they expire (see [`relay`]). In-process only.
+    /// See [`relay`].
     relay_sources: Mutex<HashMap<String, relay::SourceSlot>>,
-    /// Bumped when the sleep timer is set/cancelled; the spawned timer task
-    /// checks this to know if it's been superseded.
+    /// Tells a spawned timer task that it has been superseded.
     sleep_timer_gen: AtomicU64,
     /// Bumped on every track-list change, so a client can tell whether a page
-    /// it fetched over REST is still current. In-process only: restarts at 0.
+    /// it fetched is current.
     tracks_rev: AtomicU64,
 }
 
@@ -212,8 +190,7 @@ impl AppState {
         redis_url: &str,
     ) -> Result<Arc<Self>, Box<dyn std::error::Error>> {
         let (tx, _) = broadcast::channel::<String>(256);
-        // Both failures are logged, not fatal: a missing cache directory
-        // explains later errors.
+        // Not fatal: a missing cache directory explains later errors.
         let cache_dir = std::env::current_dir()
             .inspect_err(|e| tracing::warn!("Cannot read the working directory: {e}"))
             .unwrap_or_default()
@@ -240,8 +217,6 @@ impl AppState {
             .await
             .map_err(|e| format!("Failed to migrate Redis keys: {e}"))?;
 
-        // API_TOKEN doubles as the signing key where it exists, so rotating the
-        // token also invalidates the URLs signed with it.
         let stream_secret = match &api_token {
             Some(token) => token.clone(),
             None => {
@@ -271,13 +246,11 @@ impl AppState {
         }))
     }
 
-    /// Send a message to all connected WebSocket clients (no-op if no subscribers).
     pub(crate) fn broadcast(&self, msg: Value) {
         let _ = self.tx.send(msg.to_string());
     }
 
-    /// Whether a broadcast would reach anyone; lets the async `broadcast_*`
-    /// skip their Redis reads otherwise.
+    /// Lets the async `broadcast_*` skip their Redis reads.
     fn has_clients(&self) -> bool {
         self.tx.receiver_count() > 0
     }
@@ -292,18 +265,14 @@ impl AppState {
         }));
     }
 
-    /// Notify clients that the track list changed (content is re-fetched via
-    /// REST).
     pub fn broadcast_tracks(&self) {
-        // Bumped before sending, so a client reading the revision after this
-        // frame is never told the list is older than what it just heard about.
+        // Bumped first, so the revision is never older than this frame.
         self.tracks_rev.fetch_add(1, Ordering::SeqCst);
         self.broadcast(tracks_update_message());
     }
 
-    /// The current track-list revision (see `tracks_rev`). Sample it *before*
-    /// reading the list itself, so a change landing mid-read shows up as a
-    /// newer revision rather than being hidden by the page that was served.
+    /// Sample it *before* reading the list, so a change landing mid-read shows
+    /// up as a newer revision.
     pub fn tracks_rev(&self) -> u64 {
         self.tracks_rev.load(Ordering::SeqCst)
     }
@@ -328,14 +297,11 @@ impl AppState {
         }));
     }
 
-    /// A playlist's membership changed: its count, and the page it lists.
     pub async fn broadcast_playlist_membership(&self) {
         self.broadcast_playlists().await;
         self.broadcast_tracks();
     }
 
-    /// Tracks were deleted: the list, the playlist counts, and any device
-    /// that was playing or queuing one.
     pub async fn broadcast_track_removal(&self) {
         self.broadcast_tracks();
         self.broadcast_devices().await;
@@ -343,20 +309,17 @@ impl AppState {
     }
 }
 
-/// The payload-free "track list changed, re-fetch it" frame, shared with the
-/// WebSocket resync.
 pub fn tracks_update_message() -> Value {
     json!({ "type": "tracks_update" })
 }
 
-/// Time elapsed since the UNIX epoch; a clock predating 1970 reads as zero.
+/// A clock predating 1970 reads as zero.
 pub(crate) fn since_epoch() -> std::time::Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
 }
 
-/// A time-derived ID suffix, fine enough to tell two consecutive calls apart.
 fn time_id() -> String {
     let d = since_epoch();
     format!("{:x}{:05x}", d.as_millis(), d.subsec_nanos() & 0xfffff)

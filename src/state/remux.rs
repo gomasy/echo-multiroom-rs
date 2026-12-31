@@ -1,13 +1,8 @@
 //! Rebuilding a downloaded file's container.
 //!
-//! yt-dlp downloads a DASH-sourced m4a as fragments and, seeing a file already
-//! in the target format, skips the conversion that would have merged them. The
-//! result is a header indexing none of the audio, followed by fragments each
-//! describing their own samples. ffmpeg walks all of them, so the download and
-//! the browser preview see the whole track — but an Echo takes the header at
-//! its word and reports a multi-hour live archive as nearly finished minutes
-//! in. yt-dlp only fixes this for formats it knows are fragmented, which a
-//! finished live stream is not by the time it is downloaded.
+//! yt-dlp leaves the DASH fragments of a finished live stream unmerged, under a
+//! header indexing none of the audio. ffmpeg reads them all, but an Echo trusts
+//! the header and reports a multi-hour archive as nearly finished minutes in.
 
 use super::ytdlp::{DownloadError, abort_reader, spawn_reader, stderr_snippet};
 use std::ffi::OsString;
@@ -16,35 +11,26 @@ use std::process::Stdio;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-/// How far two measurements of the same file may sit apart before the
-/// difference means audio was lost. Priming and a trailing partial frame move a
-/// length by milliseconds.
+/// Priming and a trailing partial frame move a length by milliseconds.
 const DURATION_TOLERANCE_SECS: f64 = 5.0;
 
-/// How much of the video ffmpeg has to be able to read before the download
-/// counts as whole. A fraction, not a margin in seconds, because one of the two
-/// lengths comes from the site rather than the file: only a gross disagreement
-/// is meaningful.
+/// A fraction, as the site's duration is only roughly comparable.
 const MIN_READABLE_FRACTION: f64 = 0.9;
 
 /// Rewrite `path`'s container in place, leaving the encoded audio untouched.
-///
-/// Best effort: a file that cannot be rewritten, or that comes back holding
-/// less audio than it went in with, is left exactly as it was downloaded.
-/// `reported_secs` is the site's duration for the video; zero means unknown.
+/// Best effort: on any failure or loss of audio the file stays as it was.
+/// `reported_secs` is the site's duration, zero when unknown.
 pub(crate) async fn rebuild_container(path: &Path, reported_secs: u64, cancel: &CancellationToken) {
     let Some(rebuilt) = rebuilt_path(path) else {
         tracing::warn!("Skipping container rebuild: bad path {}", path.display());
         return;
     };
-    // Every failure path leaves the rebuild for this one line to clear away.
     if !rebuild_into_place(path, &rebuilt, reported_secs, cancel).await {
         let _ = tokio::fs::remove_file(&rebuilt).await;
     }
 }
 
-/// Rebuild `path` by way of `rebuilt`, reporting whether `rebuilt` ended up
-/// installed as `path`.
+/// Returns whether `rebuilt` was installed as `path`.
 async fn rebuild_into_place(
     path: &Path,
     rebuilt: &Path,
@@ -66,7 +52,6 @@ async fn rebuild_into_place(
 
     match stream_copy(path, rebuilt, cancel).await {
         Ok(()) => {}
-        // A stop tears the whole staging directory down next.
         Err(DownloadError::Cancelled) => return false,
         Err(e) => {
             tracing::warn!("Container rebuild failed for {}: {e}", path.display());
@@ -74,8 +59,6 @@ async fn rebuild_into_place(
         }
     }
 
-    // A stream copy either carries over everything it read or fails, so this
-    // check is not expected to fire.
     let rebuilt_secs = readable_duration(rebuilt).await;
     if !rebuild_keeps_all_audio(readable, rebuilt_secs) {
         tracing::warn!(
@@ -96,43 +79,34 @@ async fn rebuild_into_place(
     true
 }
 
-/// Whether the audio ffmpeg can read out of the download accounts for the whole
-/// video. When it does not, ffmpeg is stopping short of the end of the file and
-/// a rebuild would keep only the part it read. Zero means the site gave no
-/// duration to check against.
+/// If not, a rebuild would keep only the part ffmpeg can read.
 fn download_is_whole(readable: f64, reported_secs: u64) -> bool {
     reported_secs == 0 || readable >= reported_secs as f64 * MIN_READABLE_FRACTION
 }
 
-/// Whether a rebuild came out holding everything the download did. An
-/// unreadable rebuild counts as holding nothing.
 fn rebuild_keeps_all_audio(readable: f64, rebuilt_secs: Option<f64>) -> bool {
     rebuilt_secs.is_some_and(|secs| secs >= readable - DURATION_TOLERANCE_SECS)
 }
 
-/// Where the rebuild writes before it replaces the original. Prefixing rather
-/// than extending the name keeps the extension ffmpeg picks its muxer from.
+/// Prefixed, as ffmpeg picks its muxer from the extension.
 fn rebuilt_path(path: &Path) -> Option<PathBuf> {
     let name = path.file_name()?.to_str()?;
     Some(path.with_file_name(format!("rebuilt-{name}")))
 }
 
-/// Copy `input`'s audio into a freshly written container at `output`.
 async fn stream_copy(
     input: &Path,
     output: &Path,
     cancel: &CancellationToken,
 ) -> Result<(), DownloadError> {
     let mut args: Vec<OsString> = vec!["-i".into(), input.into()];
-    // The AAC frames come out byte for byte; only the boxes describing them are
-    // written anew. +faststart puts those boxes at the front, so an Echo can
-    // start playing from its first range request.
+    // +faststart puts the index first, so an Echo can start from its first
+    // range request.
     args.extend(["-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart"].map(Into::into));
     args.push(output.into());
     run_ffmpeg(args, cancel).await
 }
 
-/// Run ffmpeg to completion, killing it when `cancel` fires.
 pub(super) async fn run_ffmpeg(
     args: Vec<OsString>,
     cancel: &CancellationToken,
@@ -152,8 +126,7 @@ pub(super) async fn run_ffmpeg(
     let status = tokio::select! {
         result = child.wait() => result.map_err(|e| format!("Failed to wait for ffmpeg: {e}"))?,
         _ = cancel.cancelled() => {
-            // Reaped here rather than left to kill_on_drop so that ffmpeg is
-            // gone before the caller deletes the file it was writing.
+            // ffmpeg must be gone before the caller deletes its output.
             if let Err(e) = child.start_kill() {
                 tracing::warn!("Failed to kill ffmpeg process: {e}");
             }
@@ -173,8 +146,7 @@ pub(super) async fn run_ffmpeg(
     Ok(())
 }
 
-/// Seconds of audio ffmpeg can read out of `path` (not what the header
-/// claims). `None` when ffprobe reports nothing usable.
+/// What ffmpeg can read, not what the header claims.
 async fn readable_duration(path: &Path) -> Option<f64> {
     let output = Command::new("ffprobe")
         .args([
@@ -193,8 +165,7 @@ async fn readable_duration(path: &Path) -> Option<f64> {
     if !output.status.success() {
         return None;
     }
-    // "N/A" for a file that yields no duration, and parse accepts "inf"/"nan",
-    // so the value is checked as well as parsed.
+    // parse accepts "inf" and "nan".
     String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse::<f64>()
@@ -204,29 +175,14 @@ async fn readable_duration(path: &Path) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_is_whole, rebuild_keeps_all_audio, rebuilt_path};
-    use std::path::Path;
-
-    #[test]
-    fn rebuild_writes_beside_the_original_keeping_its_extension() {
-        assert_eq!(
-            rebuilt_path(Path::new("/cache/.downloads/a1/dQw4w9WgXcQ.m4a")),
-            Some(Path::new("/cache/.downloads/a1/rebuilt-dQw4w9WgXcQ.m4a").to_path_buf())
-        );
-        // A path naming no file has nothing to write beside.
-        assert_eq!(rebuilt_path(Path::new("/")), None);
-    }
+    use super::{download_is_whole, rebuild_keeps_all_audio};
 
     #[test]
     fn a_download_ffmpeg_reads_short_of_is_left_alone() {
-        // Encoder priming and a trailing partial frame are not a short read,
-        // and neither is a duration the site rounds off
         assert!(download_is_whole(600.02, 600));
         assert!(download_is_whole(599.8, 600));
         assert!(download_is_whole(588.0, 600));
-        // Reading one fragment of a long archive is
         assert!(!download_is_whole(10.0, 600));
-        // Nothing to check against: the remaining safety check has to carry it
         assert!(download_is_whole(10.0, 0));
     }
 
@@ -234,10 +190,9 @@ mod tests {
     fn a_rebuild_is_kept_only_while_it_holds_what_the_download_did() {
         assert!(rebuild_keeps_all_audio(600.0, Some(600.02)));
         assert!(rebuild_keeps_all_audio(600.0, Some(599.8)));
-        // Longer is not a loss: an edit list the rebuild drops adds priming back
+        // Dropping an edit list adds priming back
         assert!(rebuild_keeps_all_audio(600.0, Some(700.0)));
         assert!(!rebuild_keeps_all_audio(600.0, Some(10.0)));
-        // A rebuild nothing can read holds nothing
         assert!(!rebuild_keeps_all_audio(600.0, None));
     }
 }

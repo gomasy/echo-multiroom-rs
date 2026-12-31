@@ -1,5 +1,3 @@
-//! Named playlists: their lifecycle, and which tracks belong to them.
-
 use super::{
     AppError, AppResult, TrackIdsRequest, client_locale, playlist_or_404, track_or_404,
     written_or_err,
@@ -18,7 +16,6 @@ pub async fn list_playlists(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "playlists": state.playlists_json().await }))
 }
 
-/// Body of both endpoints that name a playlist: create and rename.
 #[derive(Deserialize)]
 pub struct PlaylistNameRequest {
     name: String,
@@ -103,13 +100,12 @@ pub async fn delete_playlist(
         state.delete_playlist(&playlist_id).await.then_some((0, 0))
     };
     let (deleted, kept) = outcome.ok_or_else(|| AppError::not_found("Playlist not found"))?;
-    // Kept tracks return to the library view; deleted ones may leave devices.
     if deleted > 0 {
         state.broadcast_track_removal().await;
     } else {
         state.broadcast_playlist_membership().await;
     }
-    // The active scope reverts to the full library if it pointed here.
+    // The active scope may have pointed here.
     state.broadcast_active_playlist().await;
     Ok(Json(
         json!({ "status": "ok", "deleted": deleted, "kept": kept }),
@@ -125,8 +121,7 @@ pub struct PlaylistSyncRequest {
 
 /// POST /api/playlists/:id/sync
 ///
-/// Reads the playlist's YouTube source and replies with how many videos are
-/// new; fetching them runs in the background.
+/// Replies with how many videos are new; they are fetched in the background.
 pub async fn sync_playlist(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -215,14 +210,12 @@ pub async fn bulk_add_playlist_tracks(
     Json(req): Json<TrackIdsRequest>,
 ) -> AppResult<Json<Value>> {
     playlist_or_404(&state, &playlist_id).await?;
-    // Repeats are dropped: the script moves an already-listed track to the
-    // end, so one would reorder the playlist against the request.
+    // Without repeats, which would reorder the playlist against the request.
     let track_ids = req.known_ids(&state).await;
     let ids: Vec<&str> = track_ids.iter().map(String::as_str).collect();
     let (added, outcome) = state.add_playlist_tracks(&playlist_id, &ids).await;
 
-    // Whatever landed before a failure is real, so clients are told about it
-    // even when the request as a whole is reported as failed.
+    // Whatever landed before a failure is real, so clients are told.
     if added > 0 {
         state.broadcast_playlist_membership().await;
     }

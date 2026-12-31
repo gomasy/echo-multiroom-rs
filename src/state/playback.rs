@@ -12,13 +12,11 @@ use tokio::time;
 const PLAYBACK_MODES: [&str; 4] = ["loop", "repeat_one", "shuffle", "off"];
 const DEFAULT_PLAYBACK_MODE: &str = "off";
 
-/// Upper bound for the sleep timer. Anything longer is indistinguishable from a
-/// bogus value, and `minutes * 60` must not be allowed to overflow u64.
+/// Also keeps `minutes * 60` from overflowing.
 const MAX_SLEEP_TIMER_MINUTES: u64 = 24 * 60;
 
 impl AppState {
-    /// Return the saved playback mode (invalid/missing values are normalized to
-    /// the default; Redis errors are returned as Err for the caller to decide).
+    /// Missing or invalid values read as the default.
     async fn try_playback_mode(&self) -> redis::RedisResult<String> {
         let mut conn = self.redis.clone();
         let mode: Option<String> = conn.get(REDIS_KEY_PLAYBACK_MODE).await?;
@@ -27,7 +25,6 @@ impl AppState {
             .unwrap_or_else(|| DEFAULT_PLAYBACK_MODE.to_string()))
     }
 
-    /// Return the playback mode (end-of-track behavior). Falls back to default on Redis error.
     pub async fn playback_mode(&self) -> String {
         self.try_playback_mode().await.unwrap_or_else(|e| {
             tracing::warn!("Redis error reading playback mode: {e}");
@@ -35,10 +32,8 @@ impl AppState {
         })
     }
 
-    /// True only when the mode is *confirmed* "off". Since the default is also
-    /// "off", playback_mode() cannot tell a transient Redis error from a
-    /// genuine one — and this decides whether to stop playback, so an error
-    /// reads as false.
+    /// True only when the mode is *confirmed* "off": this stops playback, so a
+    /// Redis error must read as false.
     pub async fn playback_mode_is_off(&self) -> bool {
         match self.try_playback_mode().await {
             Ok(mode) => mode == "off",
@@ -49,7 +44,7 @@ impl AppState {
         }
     }
 
-    /// Save the playback mode. Returns false for unknown values or Redis errors.
+    /// Returns false for unknown values or Redis errors.
     pub async fn set_playback_mode(&self, mode: &str) -> bool {
         if !PLAYBACK_MODES.contains(&mode) {
             return false;
@@ -64,7 +59,7 @@ impl AppState {
         )
     }
 
-    /// Return the sleep timer expiry as UNIX seconds, or None if not set / expired.
+    /// UNIX seconds, or None if not set or expired.
     pub async fn sleep_timer(&self) -> Option<f64> {
         let mut conn = self.redis.clone();
         let expiry: Option<f64> = redis_or!(
@@ -75,10 +70,7 @@ impl AppState {
         expiry.filter(|&t| t > now_f64())
     }
 
-    /// Set a sleep timer firing after `minutes`, spawning the task that stops
-    /// all devices and switches playback mode to "off". Returns the expiry
-    /// (UNIX seconds), or None when out of range: rejected rather than clamped,
-    /// so a nonsense request leaves a running timer alone.
+    /// Returns false when out of range, leaving a running timer alone.
     pub async fn set_sleep_timer(self: &Arc<Self>, minutes: u64) -> Option<f64> {
         if !(1..=MAX_SLEEP_TIMER_MINUTES).contains(&minutes) {
             tracing::warn!("Rejecting out-of-range sleep timer: {minutes} minutes");
@@ -98,8 +90,7 @@ impl AppState {
         Some(expiry)
     }
 
-    /// Re-spawn the expiry task after a restart, so a timer still live in Redis
-    /// actually fires.
+    /// Re-spawn the expiry task after a restart.
     pub async fn restore_sleep_timer(self: &Arc<Self>) {
         let Some(expiry) = self.sleep_timer().await else {
             return;

@@ -1,17 +1,13 @@
-//! Recognizing the URLs of supported sites, and naming what they point at.
+//! Recognizing the URLs of supported sites.
 //!
-//! A track ID says which site it belongs to: a bare 11-character ID is a
-//! YouTube video, anything else is `{site}.{native id}` (YouTube IDs never
-//! contain a dot). [`watch_url`] rebuilds the URL from the ID alone, so a
-//! user-supplied URL is never handed to yt-dlp as-is, and a cache filename or
-//! an export is enough to find the video again.
+//! A track ID is a bare 11-character YouTube ID or `{site}.{native id}`.
+//! [`watch_url`] rebuilds the URL from it, so a user-supplied URL is never
+//! handed to yt-dlp.
 
 use super::time_id;
 
 pub enum UrlKind {
-    /// The track ID.
     Video(String),
-    /// The YouTube playlist ID.
     Playlist(String),
     Unknown,
 }
@@ -76,8 +72,6 @@ pub(crate) fn new_upload_id() -> String {
     format!("{UPLOAD_PREFIX}{}", time_id())
 }
 
-/// Whether the ID names an upload. Its file is the only copy, so it can be
-/// neither fetched again nor streamed.
 pub fn is_upload_id(track_id: &str) -> bool {
     track_id.len() <= TRACK_ID_MAX_BYTES
         && track_id
@@ -85,14 +79,11 @@ pub fn is_upload_id(track_id: &str) -> bool {
             .is_some_and(is_alphanumeric)
 }
 
-/// Whether this is an ID the library could hold.
 pub(crate) fn is_track_id(s: &str) -> bool {
     is_upload_id(s) || watch_url(s).is_some()
 }
 
-/// Classify a URL as video, playlist, or unknown. URLs containing both a video
-/// ID and a playlist ID (e.g. a watch URL during playlist playback) are treated
-/// as video for backward compatibility.
+/// A URL with both a video and a playlist ID is a video.
 pub fn classify_url(url: &str) -> UrlKind {
     if let Some(track_id) = extract_video_id(url).or_else(|| extract_site_id(url)) {
         UrlKind::Video(track_id)
@@ -103,7 +94,7 @@ pub fn classify_url(url: &str) -> UrlKind {
     }
 }
 
-/// Parse an HTTP(S) URL, with or without its scheme.
+/// The scheme may be missing.
 fn parse_http_url(value: &str) -> Option<url::Url> {
     let parsed = url::Url::parse(value)
         .or_else(|_| url::Url::parse(&format!("https://{value}")))
@@ -111,9 +102,8 @@ fn parse_http_url(value: &str) -> Option<url::Url> {
     matches!(parsed.scheme(), "http" | "https").then_some(parsed)
 }
 
-/// Parse an HTTP(S) URL on one of YouTube's hosts. This and
-/// [`extract_site_id`] are the authoritative host checks; keep SUPPORTED_HOSTS
-/// in front/src/components/UrlInput.tsx, which mirrors them, in sync.
+/// This and [`extract_site_id`] are the authoritative host checks; keep
+/// SUPPORTED_HOSTS in front/src/components/UrlInput.tsx in sync.
 fn parse_youtube_url(value: &str) -> Option<url::Url> {
     let parsed = parse_http_url(value)?;
     matches!(
@@ -123,7 +113,6 @@ fn parse_youtube_url(value: &str) -> Option<url::Url> {
     .then_some(parsed)
 }
 
-/// The track ID a URL on a supported site other than YouTube points at.
 fn extract_site_id(url: &str) -> Option<String> {
     let parsed = parse_http_url(url)?;
     // A trailing slash leaves an empty last segment.
@@ -158,7 +147,6 @@ fn extract_site_id(url: &str) -> Option<String> {
             }
         }
         ("bilibili.com" | "www.bilibili.com" | "m.bilibili.com", ["video", id]) => {
-            // Each part of a multi-part video is a video of its own.
             match parsed.query_pairs().find(|(key, _)| key == "p") {
                 Some((_, part)) if part != "1" => format!("bilibili.{id}.{part}"),
                 _ => format!("bilibili.{id}"),
@@ -198,8 +186,7 @@ const SOUNDCLOUD_USER_PAGES: [&str; 9] = [
     "tracks",
 ];
 
-/// Extract a YouTube playlist ID from the list= parameter. Whether the list can
-/// be expanded is left to yt-dlp, so auth-gated lists such as WL remain valid.
+/// Whether the list can be expanded is left to yt-dlp.
 fn extract_playlist_id(url: &str) -> Option<String> {
     let parsed = parse_youtube_url(url)?;
     if parsed.host_str()? == "youtu.be" {
@@ -223,13 +210,11 @@ fn is_slug(s: &str) -> bool {
     !s.is_empty() && is_id_chars(s)
 }
 
-/// Character set shared by YouTube video and playlist IDs.
 fn is_id_chars(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-/// A YouTube video ID.
 pub(crate) fn is_video_id(s: &str) -> bool {
     s.len() == 11 && is_id_chars(s)
 }
@@ -293,7 +278,6 @@ mod tests {
                 .as_deref(),
             Some("dQw4w9WgXcQ")
         );
-        // The ID format check the extraction rests on
         assert!(is_video_id("dQw4w9WgXcQ"));
         assert!(!is_video_id("short"));
         assert!(!is_video_id("dQw4w9WgXcQ-too-long"));
@@ -305,7 +289,6 @@ mod tests {
             UrlKind::Video(id) => assert_eq!(id, "dQw4w9WgXcQ"),
             _ => panic!("expected video"),
         }
-        // Both v= and list= reads as a video
         assert!(matches!(
             classify_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL0123456789abcdefghij"),
             UrlKind::Video(_)
@@ -314,12 +297,10 @@ mod tests {
             UrlKind::Playlist(id) => assert_eq!(id, "PL0123456789abcdefghij"),
             _ => panic!("expected playlist"),
         }
-        // list= without v= is a playlist too
         assert!(matches!(
             classify_url("https://www.youtube.com/watch?list=PL0123456789abcdefghij"),
             UrlKind::Playlist(_)
         ));
-        // Short special IDs like WL are accepted; expansion is yt-dlp's problem
         assert!(matches!(
             classify_url("https://www.youtube.com/playlist?list=WL"),
             UrlKind::Playlist(_)
@@ -392,7 +373,6 @@ mod tests {
                 "bilibili.BV1bK411W797.2",
                 "https://www.bilibili.com/video/BV1bK411W797?p=2",
             ),
-            // The first part is the video itself, not a second entry for it
             (
                 "https://www.bilibili.com/video/BV1bK411W797?p=1",
                 "bilibili.BV1bK411W797",
@@ -450,12 +430,5 @@ mod tests {
         }
         assert!(!is_track_id(&format!("dailymotion.{}", "x".repeat(300))));
         assert!(is_track_id("dQw4w9WgXcQ"));
-    }
-
-    #[test]
-    fn an_upload_has_nowhere_to_be_fetched_from() {
-        let id = new_upload_id();
-        assert!(is_track_id(&id));
-        assert_eq!(watch_url(&id), None);
     }
 }

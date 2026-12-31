@@ -66,7 +66,6 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
   function deleteDevice(deviceId: string) {
     return reportErrors(showToast, async () => {
       await apiDeleteDevice(deviceId, onUnauthorized);
-      // The effect above drops it from the selection once it leaves `devices`.
       onDeviceDeleted(deviceId);
       showToast(t("devices.deleted"));
     });
@@ -86,7 +85,6 @@ export function DeviceList({ devices, currentTrack, onDeviceDeleted, onUnauthori
     });
   }
 
-  /** Bring every other device to where this one is. */
   function syncOthers(deviceId: string) {
     return reportErrors(showToast, async () => {
       const data = await syncDevices(deviceId, onUnauthorized);

@@ -1,6 +1,5 @@
-//! Reconciling the audio cache directory with the library: tracks whose file
-//! is gone, and files no track claims. The filesystem work runs on a blocking
-//! thread.
+//! Reconciling the audio cache directory with the library: tracks whose file is
+//! gone, and files no track claims.
 
 use super::model::{AudioTrack, CacheReport, OrphanFile, TrackJson};
 use super::track::{cached_video_ids, mtime_f64};
@@ -12,18 +11,14 @@ use std::path::PathBuf;
 /// publishes its file moments before it registers the track.
 const ORPHAN_MIN_AGE_SECS: f64 = 600.0;
 
-/// One `{track_id}.m4a` in the cache directory.
 struct CacheFile {
     id: String,
     bytes: u64,
-    /// Seconds since it was last written. Unknown reads as zero — the value
-    /// that keeps a file out of the orphan list rather than into it.
+    /// Zero when unknown, which keeps the file out of the orphan list.
     age_secs: f64,
 }
 
 impl AppState {
-    /// What the cache holds and how it differs from what the library expects:
-    /// files claimed by nothing, and tracks whose file is gone.
     pub async fn cache_report(&self) -> CacheReport {
         let (tracks, files) = tokio::join!(self.list_tracks(), self.cache_files());
 
@@ -34,15 +29,13 @@ impl AppState {
         let mut orphans: Vec<OrphanFile> = files
             .iter()
             .filter(|f| !registered.contains(f.id.as_str()) && f.age_secs > ORPHAN_MIN_AGE_SECS)
-            // Every other file can be downloaded again. An upload cannot, and
-            // it looks unclaimed whenever Redis has lost the library.
+            // An upload cannot be downloaded again.
             .filter(|f| !is_upload_id(&f.id))
             .map(|f| OrphanFile {
                 id: f.id.clone(),
                 bytes: f.bytes,
             })
             .collect();
-        // Largest first: the space a cleanup would reclaim is the reason to look.
         orphans.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
 
         let missing = tracks
@@ -59,9 +52,8 @@ impl AppState {
         }
     }
 
-    /// Delete the cache files nothing in the library claims, returning how many
-    /// and how many bytes. Recomputed here: the report a client acts on may be
-    /// stale.
+    /// Delete the cache files nothing claims, returning how many and how many
+    /// bytes. Recomputed, since the report a client acts on may be stale.
     pub async fn remove_orphans(&self) -> (usize, u64) {
         let orphans = self.cache_report().await.orphans;
         let mut removed = 0;
@@ -85,8 +77,6 @@ impl AppState {
         (removed, freed)
     }
 
-    /// Flag the tracks of a page whose cache file is gone. Only the page is
-    /// stat'ed.
     pub async fn with_file_status(&self, tracks: Vec<AudioTrack>) -> Vec<TrackJson> {
         let missing = self.missing_files(&tracks).await;
         tracks
@@ -98,7 +88,6 @@ impl AppState {
             .collect()
     }
 
-    /// The IDs of the given tracks whose `file_path` is not there.
     async fn missing_files(&self, tracks: &[AudioTrack]) -> HashSet<String> {
         let expected: Vec<(String, PathBuf)> = tracks
             .iter()
@@ -112,8 +101,6 @@ impl AppState {
         tokio::task::spawn_blocking(move || {
             expected
                 .into_iter()
-                // An empty path is a track registered without one, which is as
-                // unplayable as a path pointing at nothing.
                 .filter(|(_, path)| path.as_os_str().is_empty() || !path.exists())
                 .map(|(id, _)| id)
                 .collect()
@@ -125,7 +112,6 @@ impl AppState {
         })
     }
 
-    /// Every cached audio file, with its size and age.
     async fn cache_files(&self) -> Vec<CacheFile> {
         let cache_dir = self.cache_dir.clone();
         tokio::task::spawn_blocking(move || {

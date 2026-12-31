@@ -1,8 +1,7 @@
 use std::process::Command;
 
 fn main() {
-    // In environments without .git (e.g. Docker builds), values are passed via
-    // ARG→ENV from the host. Fall back to git if the env var is unset.
+    // Docker builds have no .git, so they pass the values via ARG→ENV.
     let hash = env_or_git("GIT_HASH", &["rev-parse", "--short", "HEAD"]);
     println!("cargo:rustc-env=GIT_HASH={hash}");
 

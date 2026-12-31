@@ -13,14 +13,12 @@ export interface Track {
   file_missing?: boolean;
 }
 
-/** What the audio cache holds, measured against what the library expects of it */
 export interface CacheStatus {
-  /** Bytes held by every cached file, orphans included */
+  /** Orphans included */
   total_bytes: number;
   file_count: number;
-  /** Cached files no registered track claims, largest first */
+  /** Largest first */
   orphans: { id: string; bytes: number }[];
-  /** Registered tracks whose cached file is gone */
   missing: Track[];
 }
 
@@ -29,16 +27,15 @@ export interface Device {
   name: string;
   status: "idle" | "playing" | "paused" | "stopped" | "queued" | "error";
   current_track?: Track;
-  /** Last known playback position (milliseconds) */
+  /** Milliseconds */
   position_ms?: number;
-  /** Last device state update time (UNIX seconds) */
+  /** UNIX seconds */
   last_update?: number;
-  /** Up Next queue (front item plays next) */
   queue?: QueueItem[];
 }
 
 export interface QueueItem extends Track {
-  /** Unique entry identifier within the queue. Used for deletion. */
+  /** Unique within the queue */
   entry: string;
 }
 
@@ -47,35 +44,33 @@ export interface TracksPage {
   total: number;
   page: number;
   per_page: number;
-  /** Track-list revision this page was served at (see WSInitMessage.tracks_rev) */
+  /** See WSInitMessage.tracks_rev */
   rev: number;
 }
 
-/** Named playlist (wire format with track count) */
 export interface Playlist {
   id: string;
   name: string;
-  /** Creation time (UNIX seconds). List is sorted ascending by this. */
+  /** UNIX seconds */
   created_at?: number;
   count: number;
-  /** Source YouTube playlist ID; only present on a syncable playlist */
+  /** Only present on a syncable playlist */
   source?: string;
 }
 
 export type PlaybackMode = "loop" | "repeat_one" | "shuffle" | "off";
 
-/** In-progress download progress (managed server-side, broadcast to all clients) */
 export interface DownloadProgress {
-  /** Identifies the entry, not the video */
+  /** Not always the video ID */
   id: string;
   kind: "video" | "playlist";
-  /** Contains the video ID (a playlist import: the playlist ID) before metadata is fetched */
+  /** The video or playlist ID until metadata is fetched */
   title: string;
   status: "metadata" | "downloading" | "processing" | "error";
-  /** Downloaded percentage (0–100) */
+  /** 0–100 */
   percent: number;
   error?: string;
-  /** Start time (UNIX seconds) */
+  /** UNIX seconds */
   started_at: number;
 }
 
@@ -86,11 +81,11 @@ export interface WSInitMessage {
   playback_mode?: PlaybackMode;
   downloads?: DownloadProgress[];
   playlists?: Playlist[];
-  /** Loop/shuffle scope playlist ID (null means full library) */
+  /** null means full library */
   active_playlist?: string | null;
-  /** Sleep timer expiry (UNIX seconds), null if not set */
+  /** UNIX seconds, null if not set */
   sleep_timer?: number | null;
-  /** Track-list revision at connect time; equal to a fetched page's rev means it is current. */
+  /** Equal to a fetched page's rev means that page is current */
   tracks_rev?: number;
 }
 
@@ -140,11 +135,11 @@ export interface WSActivePlaylistUpdateMessage {
 
 export interface WSSleepTimerUpdateMessage {
   type: "sleep_timer_update";
-  /** Expiry time (UNIX seconds), null if cancelled/expired */
+  /** UNIX seconds, null if cancelled or expired */
   expires_at: number | null;
 }
 
-/** Response indicating a playlist URL batch import has started (import runs in background) */
+/** The import itself runs in the background */
 export interface WSPlaylistImportResultMessage {
   type: "playlist_import_result";
   name: string;

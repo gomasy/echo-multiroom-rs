@@ -1,8 +1,6 @@
 @use "tokens" as *;
 @use "mixins" as *;
 
-// Cache upkeep and library backup. Collapsed by default, so the header is the
-// whole section until it is opened.
 .tools-section { margin-bottom: $section-gap; }
 
 .tools-toggle {
@@ -13,8 +11,7 @@
   padding: 0;
   cursor: pointer;
 
-  // The label carries its own bottom margin for the sections that are always
-  // open; here the caret has to sit level with it.
+  // Level with the caret.
   .section-label { margin-bottom: 0; }
 }
 
@@ -55,8 +52,7 @@
   line-height: 1.5;
 }
 
-// A file input dressed as a button: the input itself is never shown, the label
-// around it is what gets clicked.
+// A file input shown as its label.
 .tools-file {
   @include center;
   cursor: pointer;

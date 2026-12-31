@@ -53,8 +53,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-// A short all-caps tag sitting inline with the text it annotates. Only the
-// colours are left to the caller, so two badges on one line always match.
+// A short all-caps tag inline with text; the caller sets its colours.
 @mixin badge {
   display: inline-block;
   font-size: 10px;
@@ -89,7 +88,6 @@
   @media (prefers-reduced-motion: reduce) { @content; }
 }
 
-// A label wrapping a checkbox.
 @mixin check-label($gap: 8px) {
   @include row($gap);
   cursor: pointer;

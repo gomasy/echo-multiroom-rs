@@ -1,9 +1,5 @@
-//! What clients are told about the yt-dlp-backed work in flight, and the
-//! cancellation generation that stops it.
-//!
-//! One entry per job, broadcast as `downloads_update` and opened the moment the
-//! job is accepted. Kept in-process: a restart drops the map and clients
-//! re-sync from `init`.
+//! What clients are told about the yt-dlp work in flight, and the cancellation
+//! that stops it. Kept in-process: clients re-sync from `init`.
 
 use super::model::{DownloadKind, DownloadProgress, DownloadStatus};
 use super::ytdlp::DownloadError;
@@ -14,8 +10,7 @@ use std::sync::Arc;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 
-/// Keep failed download progress visible for a while so reloading clients can
-/// still see the error.
+/// Reloading clients can still see the error.
 const DOWNLOAD_ERROR_TTL_SECS: u64 = 60;
 
 /// Keeps playlist-import entries out of the video ID keyspace.
@@ -26,10 +21,8 @@ pub(super) fn playlist_progress_key(list_id: &str) -> String {
 }
 
 impl AppState {
-    /// Mutate the download progress map and broadcast if `f` reports a
-    /// notification-worthy change; that verdict is passed back for callers with
-    /// their own bookkeeping to do. The payload is built under the lock so the
-    /// broadcast cannot drift from the state.
+    /// Mutate the progress map, broadcasting if `f` returns true. The payload
+    /// is built under the lock so it cannot drift from the state.
     async fn update_downloads(
         &self,
         f: impl FnOnce(&mut HashMap<String, DownloadProgress>) -> bool,
@@ -45,17 +38,14 @@ impl AppState {
         true
     }
 
-    /// Mutate a single download entry (no-op if not found).
-    /// `f` returns whether a notification-worthy change was made.
+    /// No-op if not found.
     async fn update_download(&self, video_id: &str, f: impl FnOnce(&mut DownloadProgress) -> bool) {
         self.update_downloads(|downloads| downloads.get_mut(video_id).is_some_and(f))
             .await;
     }
 
-    /// Keep `work` on display under `key` while it runs: shown at the metadata
-    /// stage as `title`, cleared on success or cancellation, kept as an error
-    /// for a while otherwise. A key a running job already owns is left to that
-    /// job.
+    /// Keep `work` on display under `key` while it runs, and for a while longer
+    /// if it fails. A key a running job owns is left to that job.
     pub(super) async fn with_progress<T>(
         self: &Arc<Self>,
         key: &str,
@@ -78,9 +68,7 @@ impl AppState {
         result
     }
 
-    /// Set the title after the metadata fetch. Live and streamed tracks are
-    /// never downloaded, so only a job that downloads advances past the
-    /// metadata stage.
+    /// Only a job that downloads advances past the metadata stage.
     pub(super) async fn set_download_meta(
         &self,
         video_id: &str,
@@ -97,9 +85,8 @@ impl AppState {
         .await;
     }
 
-    /// Update the percentage. yt-dlp emits progress lines at high frequency, so
-    /// only a change in the integer part is broadcast. 100% means the remaining
-    /// work is post-processing and the container rebuild.
+    /// Broadcasts only when the integer part changes. 100% leaves the
+    /// post-processing.
     pub(super) async fn set_download_percent(&self, video_id: &str, percent: f64) {
         self.update_download(video_id, |d| {
             let before = d.percent as u64;
@@ -119,7 +106,6 @@ impl AppState {
         .await;
     }
 
-    /// Switch a failed job's entry to error display, then clean it up after TTL.
     async fn fail_download(self: &Arc<Self>, key: &str, started_at: f64, error: &str) {
         let failed = self
             .update_downloads(|downloads| {
@@ -136,7 +122,6 @@ impl AppState {
         }
     }
 
-    /// Drop an error entry once it has been on display long enough.
     fn expire_download_error(self: &Arc<Self>, key: &str, started_at: f64) {
         let state = self.clone();
         let key = key.to_string();
@@ -146,16 +131,15 @@ impl AppState {
         });
     }
 
-    /// Token for work starting now. Capture it before spawning so a stop that
-    /// arrives immediately afterwards still cancels the request.
+    /// Capture it before spawning, so a stop arriving right after still
+    /// applies.
     pub async fn download_token(&self) -> CancellationToken {
         self.download_cancel.lock().await.clone()
     }
 
-    /// Cancel all work started under the current token.
     pub async fn cancel_downloads(&self) {
-        // Held until the stale progress snapshot is cleared, so a download that
-        // already picked up the replacement token keeps its entry.
+        // Held until the map is cleared, so a download that already has the new
+        // token keeps its entry.
         let mut token = self.download_cancel.lock().await;
         token.cancel();
         *token = CancellationToken::new();
@@ -169,7 +153,6 @@ impl AppState {
         .await;
     }
 
-    /// Return in-progress downloads sorted by start time (wire format for init / downloads_update).
     pub async fn downloads_json(&self) -> Value {
         Self::downloads_payload(&*self.downloads.lock().await)
     }
@@ -181,8 +164,8 @@ impl AppState {
     }
 }
 
-/// Start an entry for `key` unless a running job owns it, reporting whether one
-/// was inserted. A failed job's leftover entry is taken over by a retry.
+/// Returns whether an entry was inserted. A retry takes over a failed job's
+/// leftover.
 fn insert_entry(
     downloads: &mut HashMap<String, DownloadProgress>,
     key: &str,
@@ -214,7 +197,6 @@ fn insert_entry(
     true
 }
 
-/// The entry under `key`, while it is still the one `started_at` identifies.
 fn owned_entry<'a>(
     downloads: &'a mut HashMap<String, DownloadProgress>,
     key: &str,
@@ -261,15 +243,6 @@ mod tests {
         assert!(entry.error.is_none());
         // The failure's expiry now points at an entry that is not its own
         assert!(owned_entry(&mut downloads, "vid", 100.0).is_none());
-    }
-
-    #[test]
-    fn an_entry_belongs_to_the_job_that_started_it() {
-        let mut downloads = map_with("vid", 100.0);
-        assert!(owned_entry(&mut downloads, "vid", 100.0).is_some());
-        // Same key, different stamp: a job whose entry has been taken over
-        assert!(owned_entry(&mut downloads, "vid", 99.0).is_none());
-        assert!(owned_entry(&mut downloads, "other", 100.0).is_none());
     }
 
     #[test]

@@ -1,9 +1,8 @@
 //! Registering an uploaded audio file as a track.
 //!
-//! ffmpeg reads the file with only plain containers and local files allowed: a
-//! playlist dressed up as an MP3 could otherwise make it open other files or
-//! URLs. Title and artist are written back as tags, the only place they can be
-//! recovered from if Redis is lost.
+//! ffmpeg may only read plain containers and local files: a playlist dressed up
+//! as an MP3 could make it open other files or URLs. Title and artist are
+//! written back as tags, to be recovered from if Redis is lost.
 
 use super::model::AudioTrack;
 use super::remux::run_ffmpeg;
@@ -16,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-/// Restricts what an input file can make ffmpeg do.
 const INPUT_LIMITS: [&str; 4] = [
     "-protocol_whitelist",
     "file",
@@ -25,8 +23,8 @@ const INPUT_LIMITS: [&str; 4] = [
 ];
 const TEXT_MAX_CHARS: usize = 200;
 
-/// A file being received. Its staging directory is removed on drop, so a client
-/// that disconnects halfway leaves nothing behind.
+/// The staging directory is removed on drop, so a disconnect leaves nothing
+/// behind.
 pub struct StagedUpload {
     id: String,
     dir: PathBuf,
@@ -51,7 +49,6 @@ impl Drop for StagedUpload {
     }
 }
 
-/// What the uploader sent along; the file answers for what is blank.
 pub struct UploadInfo {
     pub title: Option<String>,
     pub channel: Option<String>,
@@ -65,7 +62,6 @@ impl AppState {
         Ok(StagedUpload { id, dir })
     }
 
-    /// Convert a received file and register it as a track.
     pub async fn register_upload(
         self: &Arc<Self>,
         upload: StagedUpload,
@@ -78,7 +74,6 @@ impl AppState {
             .or(probed.artist)
             .unwrap_or_default();
         let work = self.under_extract_slot(&upload.id, cancel, async |slot| {
-            // The conversion has no percentage, so it is shown as processing.
             self.set_download_percent(&upload.id, 100.0).await;
 
             let file_name = format!("{}.{AUDIO_EXT}", upload.id);
@@ -114,7 +109,6 @@ impl AppState {
     }
 }
 
-/// Rebuild an uploaded track from its own file, once Redis has lost the entry.
 pub(super) async fn track_from_upload(id: &str, path: &Path, created_at: f64) -> AudioTrack {
     let probed = probe(path).await.unwrap_or_default();
     AudioTrack {
@@ -141,7 +135,6 @@ fn title_for(info: &UploadInfo, probed: &Probed, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// One bounded line of text, None when nothing is left.
 fn clean(text: Option<&str>) -> Option<String> {
     let text: String = text?
         .chars()
@@ -193,7 +186,6 @@ fn convert_args(
     args
 }
 
-/// What ffprobe says about an audio file.
 #[derive(Debug, Default, PartialEq)]
 pub struct Probed {
     codec: String,

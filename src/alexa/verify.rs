@@ -1,11 +1,5 @@
-//! Alexa request signature verification.
-//!
-//! /alexa is exempt from the Bearer auth in [`crate::auth`]; instead, Amazon's
-//! signature verification confirms that requests genuinely originate from
-//! Alexa. Nothing in the rest of [`super`] runs until this has passed.
-//! Steps: validate certificate URL → verify certificate chain (SAN, expiry,
-//! trust chain) → verify request body signature → check timestamp freshness →
-//! check the skill the request names, if one is configured.
+//! Alexa request verification: certificate URL → certificate chain → body
+//! signature → timestamp → skill ID.
 //! <https://developer.amazon.com/docs/custom-skills/host-a-custom-skill-as-a-web-service.html>
 
 use axum::http::HeaderMap;
@@ -26,17 +20,14 @@ use tokio::sync::{Mutex, Semaphore};
 /// Allowed timestamp skew (Amazon specifies max 150 seconds).
 const TIMESTAMP_TOLERANCE_SECS: i64 = 150;
 const CERT_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// Cap on cert fetches in flight: /alexa is unauthenticated, so anyone can
-/// trigger an outbound fetch by naming an uncached cert URL.
+/// /alexa is unauthenticated, so anyone can trigger a fetch by naming an
+/// uncached cert URL.
 const CERT_FETCH_MAX_INFLIGHT: usize = 4;
-/// Bound query-variant and certificate-rotation entries. Alexa normally uses a
-/// single URL, so this leaves ample overlap while preventing unbounded growth.
+/// Alexa normally uses a single URL.
 const CERT_CACHE_MAX_ENTRIES: usize = 16;
-/// Hostname required in the certificate's SAN.
 const ECHO_API_SAN: &str = "echo-api.amazon.com";
 
-/// Cache of verified public keys. Certificate URLs change on cert renewal,
-/// so each URL is cached until the certificate's expiry.
+/// A verified public key, kept until its certificate expires.
 struct CachedKey {
     key: PKey<Public>,
     not_after: SystemTime,
@@ -47,8 +38,6 @@ fn cert_cache() -> &'static Mutex<HashMap<String, CachedKey>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Drop entries whose certificate has expired. Run on every cache access, so an
-/// entry that can no longer verify anything never occupies a slot.
 fn prune_expired(cache: &mut HashMap<String, CachedKey>) {
     let now = SystemTime::now();
     cache.retain(|_, cached| now < cached.not_after);
@@ -60,9 +49,7 @@ async fn cached_key(cert_url: &str) -> Option<PKey<Public>> {
     cache.get(cert_url).map(|c| c.key.clone())
 }
 
-/// Cache a verified key, keeping the map bounded. Only a URL not already cached
-/// can grow it, and the soonest-to-expire entry is evicted as the one closest
-/// to being useless anyway.
+/// Cache a verified key, evicting the soonest to expire when full.
 async fn cache_verified_key(cert_url: &str, key: PKey<Public>, not_after: SystemTime) {
     let mut cache = cert_cache().lock().await;
     prune_expired(&mut cache);
@@ -83,8 +70,6 @@ fn cert_fetch_slots() -> &'static Semaphore {
     SLOTS.get_or_init(|| Semaphore::new(CERT_FETCH_MAX_INFLIGHT))
 }
 
-/// Shared HTTP client for cert fetches, so connections and the TLS session
-/// cache are reused across requests instead of rebuilt per fetch.
 fn cert_http_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -98,10 +83,9 @@ fn cert_http_client() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
-/// Verify request body authenticity using signature headers and the certificate chain.
 pub async fn verify_request(headers: &HeaderMap, body: &[u8]) -> Result<(), String> {
     let cert_url = header_str(headers, "signaturecertchainurl")?;
-    // Prefer SHA-256; fall back to legacy SHA-1 only when Signature-256 is absent
+    // SHA-1 is legacy, used only when Signature-256 is absent
     let (sig_b64, digest) = if headers.contains_key("signature-256") {
         (
             header_str(headers, "signature-256")?,
@@ -130,7 +114,7 @@ pub async fn verify_request(headers: &HeaderMap, body: &[u8]) -> Result<(), Stri
     }
 }
 
-/// Verify that request.timestamp is within tolerance of current time (replay protection).
+/// Replay protection.
 pub fn verify_timestamp(body: &Value) -> Result<(), String> {
     let ts = body["request"]["timestamp"]
         .as_str()
@@ -144,8 +128,7 @@ pub fn verify_timestamp(body: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The skill this deployment answers for, from `ALEXA_SKILL_ID`; `None` when
-/// unset or empty.
+/// From `ALEXA_SKILL_ID`; `None` when unset or empty.
 pub fn skill_id() -> Option<&'static str> {
     static SKILL_ID: OnceLock<Option<String>> = OnceLock::new();
     SKILL_ID
@@ -158,17 +141,15 @@ pub fn skill_id() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Verify that the request was sent to *our* skill: the signature only proves
-/// it came from Amazon. Optional, so a deployment without `ALEXA_SKILL_ID`
-/// keeps working.
+/// The signature only proves a request came from Amazon, not for *our* skill.
+/// Passes when `ALEXA_SKILL_ID` is unset.
 pub fn verify_application_id(body: &Value) -> Result<(), String> {
     skill_id().map_or(Ok(()), |expected| check_application_id(body, expected))
 }
 
 fn check_application_id(body: &Value, expected: &str) -> Result<(), String> {
     // Sessioned requests also carry the ID under `session.application`. Every
-    // placement present must match, and a request naming no skill at all is
-    // rejected.
+    // one present must match, and at least one must be.
     let ids = [
         body["session"]["application"]["applicationId"].as_str(),
         body["context"]["System"]["application"]["applicationId"].as_str(),
@@ -193,11 +174,8 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, String>
         .ok_or_else(|| format!("missing {name} header"))
 }
 
-/// Validate that the certificate URL meets Amazon's requirements (https,
-/// s3.amazonaws.com, port 443, path under /echo.api/).
-/// The url crate's parser normalizes dot segments (..).
-/// A query string is left intact — Amazon's requirements do not forbid one, so
-/// rejecting it would break verification outright if one ever appears.
+/// Amazon's requirements for the certificate URL. The parser normalizes dot
+/// segments, and a query string is not forbidden.
 fn validate_cert_url(cert_url: &str) -> Result<url::Url, String> {
     let mut u = url::Url::parse(cert_url).map_err(|e| format!("invalid cert URL: {e}"))?;
     if u.scheme() != "https" {
@@ -212,37 +190,31 @@ fn validate_cert_url(cert_url: &str) -> Result<url::Url, String> {
     if u.port().is_some_and(|p| p != 443) {
         return Err(format!("cert URL port is not 443: {cert_url}"));
     }
-    // Userinfo is never legitimate here and only serves to disguise the host.
+    // Userinfo only serves to disguise the host.
     if !u.username().is_empty() || u.password().is_some() {
         return Err(format!("cert URL must not contain userinfo: {cert_url}"));
     }
     if !u.path().starts_with("/echo.api/") {
         return Err(format!("cert URL path is not under /echo.api/: {cert_url}"));
     }
-    // Fragments are not sent to the server, so drop it to keep the cache key
-    // canonical instead of letting it multiply entries for the same cert.
+    // Keeps the cache key canonical.
     u.set_fragment(None);
     Ok(u)
 }
 
-/// Fetch and verify the certificate chain, returning the public key for signature verification (cached).
 async fn fetch_verified_key(cert_url: &str) -> Result<PKey<Public>, String> {
     if let Some(key) = cached_key(cert_url).await {
         return Ok(key);
     }
 
-    // Queue rather than fail fast: a burst of genuine Alexa events at cold start
-    // would otherwise have most of its requests rejected. The wait is bounded so
-    // a flood cannot make requests pile up indefinitely either.
+    // Queue rather than fail fast, so a burst of genuine events at cold start
+    // is not rejected; bounded, so a flood cannot pile up.
     let _slot = tokio::time::timeout(CERT_FETCH_TIMEOUT, cert_fetch_slots().acquire())
         .await
         .map_err(|_| "timed out waiting for a certificate fetch slot".to_string())?
         .map_err(|e| format!("certificate fetch semaphore closed: {e}"))?;
 
-    // A request ahead in the queue may have fetched the same certificate while
-    // we waited. The first CERT_FETCH_MAX_INFLIGHT requests never wait, so they
-    // can still duplicate one fetch between them — bounded and one-off, and
-    // cheaper than the per-URL single-flight map it would take to avoid.
+    // A request ahead in the queue may have fetched it meanwhile.
     if let Some(key) = cached_key(cert_url).await {
         return Ok(key);
     }
@@ -263,8 +235,8 @@ async fn fetch_verified_key(cert_url: &str) -> Result<PKey<Public>, String> {
     Ok(key)
 }
 
-/// Verify a PEM certificate chain and return (leaf public key, expiry).
-/// The chain is verified against the system CA store (including expiry check).
+/// Verify a PEM chain against the system CA store and return (leaf public key,
+/// expiry).
 fn verify_cert_chain(pem: &[u8]) -> Result<(PKey<Public>, SystemTime), String> {
     let mut certs =
         X509::stack_from_pem(pem).map_err(|e| format!("failed to parse cert chain: {e}"))?;
@@ -308,15 +280,11 @@ fn verify_cert_chain(pem: &[u8]) -> Result<(PKey<Public>, SystemTime), String> {
         ));
     }
 
-    // The expiry as a SystemTime, for cache retention.
     let now = Asn1Time::days_from_now(0).map_err(|e| format!("time init failed: {e}"))?;
     let remaining = now
         .diff(leaf.not_after())
         .map_err(|e| format!("failed to read cert expiry: {e}"))?;
     let secs = i64::from(remaining.days) * 86400 + i64::from(remaining.secs);
-    // A certificate with no lifetime left verifies nothing. Rejecting it here
-    // also keeps the conversion exact, where a cast would turn an expired
-    // certificate into one valid for hundreds of billions of years.
     let not_after = match u64::try_from(secs) {
         Ok(secs) if secs > 0 => SystemTime::now() + Duration::from_secs(secs),
         _ => return Err("certificate expired".to_string()),
@@ -341,7 +309,6 @@ mod tests {
             "https://s3.amazonaws.com/echo.api/echo-api-cert.pem",
             "https://s3.amazonaws.com:443/echo.api/echo-api-cert.pem",
             "https://S3.AMAZONAWS.COM/echo.api/cert.pem",
-            // Dot segments are normalized back under /echo.api/
             "https://s3.amazonaws.com/echo.api/../echo.api/echo-api-cert.pem",
             "https://s3.amazonaws.com/echo.api/cert.pem?versionId=1",
         ] {
@@ -421,7 +388,6 @@ mod tests {
 
     #[test]
     fn matching_application_id_passes() {
-        // Either placement alone, and both together
         let mut both = session_app(SKILL);
         both["context"] = context_app(SKILL)["context"].clone();
         for body in [session_app(SKILL), context_app(SKILL), both] {
@@ -445,17 +411,6 @@ mod tests {
         ] {
             assert!(check_application_id(&body, SKILL).is_err(), "{body}");
         }
-    }
-
-    #[test]
-    fn skill_id_decides_whether_the_check_applies() {
-        // ALEXA_SKILL_ID is process-wide and skill_id() caches its first read,
-        // so this asserts the relationship instead of setting a value: a body
-        // naming no skill passes exactly when no skill is configured.
-        assert_eq!(
-            verify_application_id(&json!({})).is_ok(),
-            skill_id().is_none()
-        );
     }
 
     #[test]

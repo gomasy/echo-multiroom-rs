@@ -261,7 +261,6 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
     });
   }
 
-  /** New videos follow the streaming toggle, as a pasted URL does. */
   async function syncViewingPlaylist() {
     if (!viewingPlaylist || syncing) return;
     const playlistId = viewingPlaylist.id;
@@ -300,15 +299,15 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
   }
 
   /**
-   * Removes from the open playlist, or deletes from the library when none is
-   * open. The view is re-checked after each await, since it may have changed.
+   * Removes from the open playlist, or deletes from the library when none is.
+   * The view is re-checked after each await, since it may have changed.
    */
   async function bulkRemove() {
     if (selected.size === 0) return;
     const trackIds = Array.from(selected);
     const playlist = viewingPlaylist;
-    // A playlist is open but its metadata is gone (deleted concurrently). Do
-    // nothing rather than fall through to deleting from the library.
+    // The open playlist was deleted concurrently. Do not fall through to
+    // deleting from the library.
     if (viewPlaylist !== null && playlist === null) return;
 
     const count = trackIds.length;
@@ -337,7 +336,6 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
     });
   }
 
-  /** Not scoped to the open view: metadata belongs to the track itself. */
   async function bulkRefreshMetadata() {
     if (selected.size === 0) return;
     await report(async () => {
@@ -347,7 +345,6 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
     });
   }
 
-  /** The server acts only on the selected tracks each change applies to. */
   async function bulkDownload() {
     if (selected.size === 0) return;
     await report(async () => {
@@ -388,7 +385,6 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
       const data = await bulkAddToPlaylist(playlistId, Array.from(selected), onUnauthorized);
       showToast(data.message || t("history.addedToPlaylist"));
       exitSelectMode();
-      // The moved tracks have left this view.
       refetch();
     });
   }

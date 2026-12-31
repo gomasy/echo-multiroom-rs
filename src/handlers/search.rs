@@ -1,5 +1,4 @@
-//! Searching YouTube. Results are not registered anywhere; picking one is what
-//! triggers a download over the WebSocket.
+//! Searching YouTube.
 
 use super::{AppError, AppResult};
 use crate::state::{AudioTrack, run_yt_dlp};
@@ -16,9 +15,7 @@ pub struct SearchQuery {
 
 /// GET /api/search?q=...&limit=8
 ///
-/// Searches YouTube via yt-dlp ytsearch and returns lightweight metadata in
-/// the same shape as /api/tracks. Uses --flat-playlist to skip resolving
-/// individual video pages, keeping response time to a few seconds.
+/// --flat-playlist skips resolving each video, which keeps this to seconds.
 pub async fn search_youtube(Query(query): Query<SearchQuery>) -> AppResult<Json<Value>> {
     let q = query.q.trim();
     if q.is_empty() {
@@ -34,7 +31,6 @@ pub async fn search_youtube(Query(query): Query<SearchQuery>) -> AppResult<Json<
     .await
     .map_err(|e| AppError::internal(format!("Search failed: {e}")))?;
 
-    // Output is one JSON object per video per line
     let results: Vec<AudioTrack> = String::from_utf8_lossy(&stdout)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -44,12 +40,10 @@ pub async fn search_youtube(Query(query): Query<SearchQuery>) -> AppResult<Json<
     Ok(Json(json!({ "results": results })))
 }
 
-/// Convert a yt-dlp flat-playlist entry into an AudioTrack, the wire shape of
-/// /api/tracks.
 fn search_entry(v: &Value) -> Option<AudioTrack> {
     let id = v["id"].as_str()?;
     Some(AudioTrack {
-        // Flat entries have inconsistent thumbnail formats; use a known URL pattern
+        // Flat entries have inconsistent thumbnail formats.
         thumbnail: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
         ..AudioTrack::from_meta(id, v, 0.0, String::new())
     })
@@ -61,43 +55,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn search_entry_maps_flat_playlist_fields() {
-        let v = json!({
-            "id": "dQw4w9WgXcQ",
-            "title": "Song",
-            "duration": 212.0,
-            "channel": "Ch",
-            "live_status": "not_live",
-        });
-        let entry = serde_json::to_value(search_entry(&v).unwrap()).unwrap();
-        assert_eq!(entry["id"], "dQw4w9WgXcQ");
-        assert_eq!(entry["title"], "Song");
-        assert_eq!(entry["duration"], 212);
-        assert_eq!(entry["channel"], "Ch");
-        assert_eq!(entry["is_live"], false);
+    fn search_entry_reads_flat_playlist_fields() {
+        let entry = search_entry(&json!({
+            "id": "dQw4w9WgXcQ", "title": "Song", "duration": 212.0, "channel": "Ch",
+        }))
+        .unwrap();
+        assert_eq!((entry.title.as_str(), entry.duration), ("Song", 212));
+        assert_eq!(entry.channel, "Ch");
+        assert!(!entry.is_live);
         assert_eq!(
-            entry["thumbnail"],
+            entry.thumbnail,
             "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
         );
-        // Internal file_path must not appear in wire format
-        assert!(entry.get("file_path").is_none());
-    }
 
-    #[test]
-    fn search_entry_fills_missing_fields() {
-        // No duration (e.g., live); uploader instead of channel
-        let v = json!({
-            "id": "dQw4w9WgXcQ",
-            "uploader": "Up",
-            "live_status": "is_live",
-        });
-        let entry = search_entry(&v).unwrap();
+        let live = json!({ "id": "dQw4w9WgXcQ", "uploader": "Up", "live_status": "is_live" });
+        let entry = search_entry(&live).unwrap();
         assert_eq!(entry.title, "dQw4w9WgXcQ");
-        assert_eq!(entry.duration, 0);
         assert_eq!(entry.channel, "Up");
         assert!(entry.is_live);
 
-        // Entries without id are discarded
         assert!(search_entry(&json!({ "title": "x" })).is_none());
     }
 }

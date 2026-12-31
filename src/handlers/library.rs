@@ -10,15 +10,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-/// An exported document, plus what the importer should do beyond restoring the
-/// structure it describes.
 #[derive(Deserialize)]
 pub struct ImportRequest {
     #[serde(flatten)]
     doc: LibraryExport,
-    /// Also fetch the audio for the videos this server has no track for. Off by
-    /// default: a large library is a long series of yt-dlp runs, and an import
-    /// that only restores the ordering is instant.
+    /// Also fetch the audio for videos this server has no track for.
     #[serde(default)]
     download: bool,
 }
@@ -34,8 +30,6 @@ pub async fn import_library(
     headers: HeaderMap,
     Json(req): Json<ImportRequest>,
 ) -> AppResult<Json<Value>> {
-    // Refused rather than guessed at: a document this server cannot read
-    // correctly would be applied as a silently partial import.
     if req.doc.version != LIBRARY_EXPORT_VERSION {
         return Err(AppError::bad_request(format!(
             "Unsupported export version {} (this server reads version {LIBRARY_EXPORT_VERSION})",

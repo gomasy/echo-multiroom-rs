@@ -1,5 +1,5 @@
-//! The WebSocket push channel: a state snapshot on connect, broadcasts after,
-//! and the handful of commands a client can send back.
+//! The WebSocket push channel: a snapshot on connect, broadcasts after, and the
+//! commands a client can send back.
 
 use crate::state::{
     AppState, DownloadError, FetchMode, UrlKind, classify_url, tracks_update_message,
@@ -17,9 +17,7 @@ pub async fn ws_upgrade(State(state): State<Arc<AppState>>, ws: WebSocketUpgrade
     ws.on_upgrade(move |socket| ws_handler(socket, state))
 }
 
-/// Snapshot of the pushed state a client mirrors; resending is always safe.
-/// Excludes the track list, which is paged over REST — send
-/// tracks_update_message() alongside to refresh it.
+/// The state a client mirrors, except the track list, which is paged over REST.
 async fn init_message(state: &AppState) -> String {
     let (devices, playback_mode, downloads, playlists, active_playlist, sleep_timer) = tokio::join!(
         state.devices_json(),
@@ -38,15 +36,13 @@ async fn init_message(state: &AppState) -> String {
         "playlists": playlists,
         "active_playlist": active_playlist,
         "sleep_timer": sleep_timer,
-        // See AppState::tracks_rev.
         "tracks_rev": state.tracks_rev(),
     })
     .to_string()
 }
 
 async fn ws_handler(mut socket: WebSocket, state: Arc<AppState>) {
-    // Subscribed before the snapshot is built: an update landing mid-assembly
-    // would otherwise leave init stale with no correction behind it.
+    // Subscribed before the snapshot is built, so no update falls in between.
     let mut rx = state.tx.subscribe();
 
     if socket
@@ -57,26 +53,22 @@ async fn ws_handler(mut socket: WebSocket, state: Arc<AppState>) {
         return;
     }
 
-    // Per-client channel for individual responses (e.g., extract results)
+    // Responses to this client only
     let (client_tx, mut client_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
 
     loop {
         tokio::select! {
-            // Server → client (broadcast)
             broadcast = rx.recv() => {
-                // Must be matched exhaustively rather than with `Ok(msg) = ...`:
-                // select! disables a branch whose pattern fails to match, so a
-                // single Lagged error would stall every later broadcast until
-                // another branch happened to fire.
+                // Matched exhaustively: select! disables a branch whose pattern
+                // fails, so one Lagged would stall later broadcasts.
                 match broadcast {
                     Ok(msg) => {
                         if socket.send(Message::Text(msg.into())).await.is_err() {
                             break;
                         }
                     }
-                    // The skipped messages are gone, so the full snapshot plus a
-                    // tracks_update resyncs the client rather than letting it
-                    // drift silently.
+                    // The skipped messages are gone, so everything is sent
+                    // again.
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         tracing::warn!("WebSocket client lagged by {n} message(s); resyncing");
                         let init = init_message(&state).await;
@@ -87,23 +79,17 @@ async fn ws_handler(mut socket: WebSocket, state: Arc<AppState>) {
                             break;
                         }
                     }
-                    // Only possible once every sender is gone, which cannot
-                    // happen while this task holds an Arc<AppState>.
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
 
-            // Server → client (individual response)
             Some(msg) = client_rx.recv() => {
                 if socket.send(Message::Text(msg.into())).await.is_err() {
                     break;
                 }
             }
 
-            // Client → server
             recv = socket.recv() => {
-                // Clean disconnects (None) and errors both have to break the
-                // loop, or the task leaks.
                 match recv {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(data) = serde_json::from_str::<Value>(&text) {
@@ -120,7 +106,6 @@ async fn ws_handler(mut socket: WebSocket, state: Arc<AppState>) {
     }
 }
 
-/// Responses are sent via client_tx, delivered by ws_handler's select loop.
 async fn handle_ws_message(
     state: &Arc<AppState>,
     client_tx: &UnboundedSender<String>,
@@ -131,7 +116,7 @@ async fn handle_ws_message(
             let _ = client_tx.send(json!({ "type": "pong" }).to_string());
         }
         "extract_audio" => {
-            // Absent (an older client) means a download.
+            // Absent means a download.
             let mode = FetchMode::new(data["stream"].as_bool().unwrap_or(false));
             start_extract(state, client_tx, data["url"].as_str(), mode).await;
         }
@@ -143,7 +128,7 @@ async fn handle_ws_message(
             }
         }
         "set_active_playlist" => {
-            // null is a valid value (meaning "full library")
+            // null means the full library
             let playlist = data["playlist"].as_str();
             if state.set_active_playlist(playlist).await {
                 state.broadcast_active_playlist().await;
@@ -154,8 +139,8 @@ async fn handle_ws_message(
         }
         "set_sleep_timer" => {
             let requested = &data["minutes"];
-            // Absent and null both mean "no timer". A present but unusable
-            // value is malformed, not a cancellation.
+            // Absent and null both mean "no timer"; an unusable value is
+            // ignored.
             let minutes = if requested.is_null() {
                 Some(0)
             } else {
@@ -164,8 +149,7 @@ async fn handle_ws_message(
             match minutes {
                 Some(0) => state.cancel_sleep_timer().await,
                 Some(minutes) => {
-                    // The range belongs to set_sleep_timer; a rejected value
-                    // leaves a running timer alone, so nothing to broadcast
+                    // A rejected value leaves a running timer alone
                     if state.set_sleep_timer(minutes).await.is_none() {
                         return;
                     }
@@ -181,8 +165,7 @@ async fn handle_ws_message(
     }
 }
 
-/// Kick off a download for the requested URL on its own task, reporting the
-/// outcome over client_tx.
+/// Fetch the URL on its own task, reporting the outcome over client_tx.
 async fn start_extract(
     state: &Arc<AppState>,
     client_tx: &UnboundedSender<String>,
@@ -197,8 +180,7 @@ async fn start_extract(
         let _ = client_tx.send(msg.to_string());
         return;
     };
-    // Captured before spawning, so a stop arriving immediately afterwards still
-    // cancels this request.
+    // Captured before spawning, so a stop arriving right after still applies.
     let cancel = state.download_token().await;
     let state = state.clone();
     let tx = client_tx.clone();

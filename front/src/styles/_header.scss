@@ -13,7 +13,6 @@
     letter-spacing: -0.3px;
   }
 
-  // Connection state indicator.
   .dot {
     @include circle(7px);
     flex-shrink: 0;

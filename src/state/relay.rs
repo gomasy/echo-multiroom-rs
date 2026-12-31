@@ -11,13 +11,10 @@ use tokio::sync::Mutex;
 
 /// An Echo cannot wait much longer than this for the response.
 const RESOLVE_TIMEOUT_SECS: u64 = 15;
-/// Stop handing out a URL this long before its `expire`.
 const EXPIRY_MARGIN_SECS: u64 = 30 * 60;
-/// Lifetime of a URL that names no expiry. Short, since some sites sign theirs
-/// in a form not read here.
+/// For a URL whose expiry cannot be read.
 const FALLBACK_LIFETIME_SECS: u64 = 5 * 60;
 const MAX_LIFETIME_SECS: u64 = 5 * 60 * 60;
-/// No fresh URL can outlive more than this, so a kept one is never asked to.
 const MAX_NEEDED_SECS: u64 = MAX_LIFETIME_SECS - 10 * 60;
 /// AAC first, so the relay copies rather than transcodes. Never a merge, so
 /// `url` names exactly one stream; `best` is for sites with only muxed video.
@@ -29,11 +26,9 @@ const LIVE_FORMAT: &str = "bestaudio[protocol^=m3u8]/worst[protocol^=m3u8]/besta
 #[derive(Clone, Debug)]
 pub struct RelaySource {
     pub url: String,
-    /// Headers yt-dlp requires with `url`, as one CRLF-joined string for
-    /// ffmpeg's `-headers`.
+    /// CRLF-joined, for ffmpeg's `-headers`.
     pub headers: String,
-    /// Cookies the CDN requires, for ffmpeg's `-cookies`, which sends each only
-    /// to its domain.
+    /// For ffmpeg's `-cookies`, which sends each only to its domain.
     pub cookies: String,
     pub acodec: String,
     /// Fetch in bounded ranges: one of Bilibili's CDNs answers 403 to
@@ -50,8 +45,7 @@ pub(super) struct CachedSource {
 pub(super) type SourceSlot = Arc<Mutex<Option<CachedSource>>>;
 
 impl AppState {
-    /// A streamed video's source: the kept one if it outlives `remaining`, else
-    /// a fresh resolve.
+    /// The kept source if it outlives `remaining`, else a fresh one.
     pub async fn relay_source(
         &self,
         video_id: &str,
@@ -60,7 +54,6 @@ impl AppState {
         let slot = {
             let mut slots = self.relay_sources.lock().await;
             let now = Instant::now();
-            // Prune stale entries nobody is using.
             slots.retain(|_, slot| {
                 Arc::strong_count(slot) > 1
                     || slot
@@ -71,7 +64,6 @@ impl AppState {
         };
 
         let mut cached = slot.lock().await;
-        // `stale_at` already sits EXPIRY_MARGIN before the expiry.
         let needed = remaining
             .saturating_sub(Duration::from_secs(EXPIRY_MARGIN_SECS))
             .min(Duration::from_secs(MAX_NEEDED_SECS));
@@ -91,8 +83,7 @@ impl AppState {
         Ok(source)
     }
 
-    /// Drop the kept source after a relay from `url` failed, unless it has
-    /// been replaced since.
+    /// No-op if the source has been replaced since.
     pub async fn forget_relay_source(&self, video_id: &str, url: &str) {
         let Some(slot) = self.relay_sources.lock().await.get(video_id).cloned() else {
             return;
@@ -104,7 +95,7 @@ impl AppState {
     }
 }
 
-/// A live stream's source. Never kept: an HLS manifest's `expire` means less.
+/// Never kept: an HLS manifest's `expire` means less.
 pub async fn live_source(video_id: &str) -> Result<RelaySource, String> {
     resolve_source(video_id, LIVE_FORMAT).await
 }
@@ -129,7 +120,6 @@ async fn resolve_source(video_id: &str, format: &str) -> Result<RelaySource, Str
     Ok(source)
 }
 
-/// Read yt-dlp's printed `{url, acodec, http_headers, cookies}` object.
 fn parse_source(stdout: &str) -> Result<RelaySource, String> {
     let line = stdout
         .lines()
@@ -162,8 +152,7 @@ fn parse_source(stdout: &str) -> Result<RelaySource, String> {
     })
 }
 
-/// Split yt-dlp's cookie string (cookies and attributes all joined by `; `) into
-/// the one-per-line form ffmpeg reads. A cookie naming no domain is dropped
+/// One cookie per line, as ffmpeg reads them. One naming no domain is dropped
 /// rather than sent everywhere.
 fn ffmpeg_cookies(joined: &str) -> String {
     let mut cookies: Vec<(String, bool)> = Vec::new();
@@ -189,8 +178,8 @@ fn ffmpeg_cookies(joined: &str) -> String {
         .collect()
 }
 
-/// Until EXPIRY_MARGIN before the expiry the URL names in Unix seconds
-/// (`expire` on YouTube, `deadline` on Bilibili), bounded either way.
+/// The URL names its expiry in Unix seconds: `expire` on YouTube, `deadline` on
+/// Bilibili.
 fn source_lifetime(url: &str, now: u64) -> Duration {
     let expire = url::Url::parse(url).ok().and_then(|u| {
         u.query_pairs()
@@ -221,8 +210,6 @@ mod tests {
             "https://rr1.googlevideo.com/videoplayback?expire=1"
         );
         assert_eq!(source.acodec, "mp4a.40.2");
-        // A value that would smuggle a header of its own is dropped, as is one
-        // that is not a string
         assert_eq!(source.headers, "User-Agent: UA\r\n");
     }
 
@@ -250,7 +237,6 @@ mod tests {
         let now = 1_000_000;
         let url =
             |expire: u64| format!("https://x.googlevideo.com/videoplayback?a=1&expire={expire}");
-        // Six hours out, as googlevideo issues them: capped
         assert_eq!(
             source_lifetime(&url(now + 6 * 3600), now),
             Duration::from_secs(MAX_LIFETIME_SECS)
@@ -259,10 +245,8 @@ mod tests {
             source_lifetime(&url(now + 3600), now),
             Duration::from_secs(3600 - EXPIRY_MARGIN_SECS)
         );
-        // Inside the margin, or already gone: not kept at all
         assert_eq!(source_lifetime(&url(now + 60), now), Duration::ZERO);
         assert_eq!(source_lifetime(&url(now - 60), now), Duration::ZERO);
-        // No expiry to go by
         assert_eq!(
             source_lifetime("https://example.com/a.m4a", now),
             Duration::from_secs(FALLBACK_LIFETIME_SECS)

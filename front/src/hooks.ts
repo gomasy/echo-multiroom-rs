@@ -5,7 +5,6 @@ import type { Device, DownloadProgress, PlaybackMode, Playlist, Track, WSMessage
 
 interface WSCallbacks {
   onVersion: (version: string) => void;
-  /** Track-list revision at connect time (undefined if the server omits it) */
   onInitTracks: (rev: number | undefined) => void;
   onDeviceUpdate: (devices: Record<string, Device>) => void;
   onTracksUpdate: () => void;
@@ -24,7 +23,7 @@ interface WSCallbacks {
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 30000;
 
-/** A malformed frame is reported and skipped, not worth tearing the connection down. */
+/** A malformed frame is reported and skipped. */
 function parseMessage(raw: string): WSMessage | null {
   try {
     return JSON.parse(raw);
@@ -80,7 +79,6 @@ export function useWebSocket(active: boolean, callbacks: WSCallbacks) {
           cb.onDeviceUpdate(data.devices || {});
           cb.onInitTracks(data.tracks_rev);
           if (data.playback_mode) cb.onPlaybackMode(data.playback_mode);
-          // Restores the progress display after a reload or reconnect
           cb.onDownloadsUpdate(data.downloads || []);
           cb.onPlaylistsUpdate(data.playlists || []);
           cb.onActivePlaylist(data.active_playlist ?? null);
@@ -116,8 +114,7 @@ export function useWebSocket(active: boolean, callbacks: WSCallbacks) {
         case "playlist_import_result":
           cb.onPlaylistImportStarted(data.name, data.total);
           break;
-        // extract_audio_cancelled is deliberately silent: Stop all already
-        // clears the display.
+        // extract_audio_cancelled is silent: Stop all clears the display.
       }
     };
 
@@ -153,8 +150,8 @@ export function useWebSocket(active: boolean, callbacks: WSCallbacks) {
   return { sendMessage };
 }
 
-// How long a drag held over a pagination button waits before turning the page,
-// and how far from the viewport edge it starts scrolling (and by how much).
+// Hold (ms) over a pagination button before the page turns; edge scrolling
+// (px).
 const PAGE_FLIP_MS = 650;
 const EDGE_SCROLL_MARGIN = 70;
 const EDGE_SCROLL_STEP = 14;
@@ -176,17 +173,15 @@ function previewMove(
     return next;
   }
   if (fromEarlierPage) {
-    // The first row is pushed back; slot 0 lands on the previous page.
     if (to === 0) return tracks;
     return [...tracks.slice(1, to), moved, ...tracks.slice(to)];
   }
-  // From a later page the last row is pushed on.
   return [...tracks.slice(0, to), moved, ...tracks.slice(to)].slice(0, tracks.length);
 }
 
 /**
- * The index an item at `from` ends up at when dropped into slot `to` (slots
- * counted with it still in place), or null when either side of itself.
+ * The index an item at `from` ends up at when dropped into slot `to` (counted
+ * with it still in place), or null when it does not move.
  */
 function slotToIndex(from: number, to: number): number | null {
   if (to === from || to === from + 1) return null;
@@ -194,20 +189,20 @@ function slotToIndex(from: number, to: number): number | null {
 }
 
 interface ReorderOptions {
-  /** The page on screen, and the page the loaded tracks were fetched for (they differ mid-fetch). */
+  /** The page on screen, and the page the loaded tracks belong to (they differ mid-fetch). */
   page: number;
   loadedPage: number;
   totalPages: number;
   setPage: Dispatch<SetStateAction<number>>;
   tracks: Track[];
   setTracks: Dispatch<SetStateAction<Track[]>>;
-  /** False for a single track or a filtered view, which does not show the stored order. */
+  /** False for a view that does not show the stored order. */
   enabled: boolean;
-  /** Playlist whose order is being edited (null reorders the whole library). */
+  /** Null reorders the whole library. */
   playlistId: string | null;
   onUnauthorized: () => void;
   onError: (error: unknown) => void;
-  /** Run once the move has been persisted or has failed. */
+  /** Called whether the move was persisted or failed. */
   onSettled: () => void;
 }
 
@@ -216,12 +211,9 @@ export function useTrackReorder(opts: ReorderOptions) {
   const { page, loadedPage, totalPages, setPage, tracks, setTracks, enabled } = opts;
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
-  /**
-   * Where the drag began. Kept because the row can leave the loaded page
-   * mid-drag (a page flip), and the move is still relative to where it started.
-   */
+  /** Where the drag began; the row may leave the loaded page mid-drag. */
   const dragOrigin = useRef<{ track: Track; globalIndex: number } | null>(null);
-  /** Direction the held-over pagination button is flipping in, 0 for neither. */
+  /** Page flip being armed, 0 for none. */
   const [flipDir, setFlipDir] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   const prevBtnRef = useRef<HTMLButtonElement>(null);
@@ -244,10 +236,7 @@ export function useTrackReorder(opts: ReorderOptions) {
     setDropIndex(null);
   }
 
-  /**
-   * The row index the drop would land before, from the pointer's position
-   * relative to each row's midpoint. Past the last midpoint it is the end.
-   */
+  /** The row index the drop would land before. */
   function updateDropIndex(clientY: number) {
     const list = listRef.current;
     if (!list) return;
@@ -285,8 +274,7 @@ export function useTrackReorder(opts: ReorderOptions) {
       : page < totalPages && isOver(nextBtnRef.current, e) ? 1
       : 0;
     setFlipDir(dir);
-    // While a page flip is armed there is no drop slot: the rows under the
-    // pointer are about to be replaced by another page's.
+    // No drop slot while a page flip is armed: these rows are about to go.
     if (dir !== 0) {
       setDropIndex(null);
       return;
@@ -299,7 +287,6 @@ export function useTrackReorder(opts: ReorderOptions) {
     updateDropIndex(e.clientY);
   }
 
-  /** Reorder the visible rows at once, then persist and let the caller re-fetch. */
   async function commit() {
     const id = dragId;
     const to = dropIndex;
@@ -435,7 +422,6 @@ export function usePlaylistTabReorder(playlists: Playlist[], opts: TabReorderOpt
   function handlePointerMove(e: React.PointerEvent<HTMLElement>) {
     const p = press.current;
     if (!p || p.pointerId !== e.pointerId) return;
-    // Released outside the bar.
     if (e.pointerType === "mouse" && e.buttons === 0) return reset();
     if (p.dragging) return updateDropIndex(e.clientX, e.clientY);
     if (Math.hypot(e.clientX - p.x, e.clientY - p.y) <= TAB_DRAG_THRESHOLD) return;

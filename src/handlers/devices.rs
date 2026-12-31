@@ -1,6 +1,6 @@
-//! Device state and playback control. Nothing here reaches an Echo directly —
-//! the skill cannot push directives, so every command is parked in Redis and
-//! applied the next time the device connects (see crate::alexa).
+//! Device state and playback control. The skill cannot push directives, so
+//! every command waits in Redis for the device's next contact (see
+//! crate::alexa).
 
 use super::{AppError, AppResult, client_locale, device_or_404, track_or_404, written_or_err};
 use crate::state::{
@@ -42,7 +42,6 @@ pub async fn play_on_all(
     queue_on_devices(&state, track, device_ids, &locale).await
 }
 
-/// Every registered device; failing to read them is a 500.
 async fn all_device_ids(state: &AppState) -> AppResult<Vec<String>> {
     state
         .device_ids()
@@ -50,10 +49,9 @@ async fn all_device_ids(state: &AppState) -> AppResult<Vec<String>> {
         .map_err(|e| AppError::internal(format!("Failed to list devices: {e}")))
 }
 
-/// Apply a per-device write to every target, returning the devices it reached.
-/// A device no longer registered is skipped; reaching none is an error (500 if
-/// a write failed, else 400). The ID is handed over owned for the reason
-/// `VideoJob::run` documents.
+/// Apply a write to every device, returning those it reached. Unregistered ones
+/// are skipped; reaching none is an error. The ID is handed over owned for the
+/// reason `VideoJob::run` documents.
 async fn reach_devices<F, Fut>(
     device_ids: Vec<String>,
     failed: &'static str,
@@ -82,7 +80,6 @@ where
     Ok(reached)
 }
 
-/// Queue a track for playback on each device's pending slot and broadcast state.
 async fn queue_on_devices(
     state: &AppState,
     track: AudioTrack,
@@ -105,9 +102,6 @@ async fn queue_on_devices(
 }
 
 /// POST /api/queue
-///
-/// Append a track to the "next up" queue of the selected devices. The front
-/// of the queue is consumed on PlaybackNearlyFinished.
 pub async fn queue_next(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -115,8 +109,6 @@ pub async fn queue_next(
 ) -> AppResult<Json<Value>> {
     let locale = client_locale(&headers);
     let track = track_or_404(&state, &req.track_id).await?;
-    // Lent rather than moved: the closure is called once per device, and both
-    // are needed again below.
     let (state, track) = (&state, &track);
     let queued = reach_devices(req.device_ids, "Failed to queue track", |did| async move {
         state.push_queue(&did, &track.id).await
@@ -132,8 +124,6 @@ pub async fn queue_next(
 }
 
 /// DELETE /api/devices/:id/queue/:entry
-///
-/// Remove one queue item by value match.
 pub async fn remove_queue_item(
     State(state): State<Arc<AppState>>,
     Path((device_id, entry)): Path<(String, String)>,
@@ -152,8 +142,7 @@ pub async fn clear_queue(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    // DEL cannot tell "no device" from "empty queue", so existence is checked
-    // separately.
+    // DEL cannot tell "no device" from "empty queue".
     if !state.device_exists(&device_id).await {
         return Err(AppError::not_found("Device not found"));
     }
@@ -177,9 +166,6 @@ pub async fn cancel_pending(
 }
 
 /// POST /api/devices/:id/seek
-///
-/// Queue a seek for a device's current track, applied when the Echo next
-/// contacts the skill.
 pub async fn seek_device(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
@@ -192,7 +178,6 @@ pub async fn seek_device(
     if track.is_live {
         return Err(AppError::bad_request("Cannot seek a live stream"));
     }
-    // Nothing to clamp against; rejected rather than silently seeking to 0
     let max_ms = track
         .max_offset_ms()
         .ok_or_else(|| AppError::bad_request("Track duration is unknown"))?;
@@ -212,8 +197,7 @@ pub async fn seek_device(
 
 /// POST /api/devices/:id/sync
 ///
-/// Line the other devices up with this one: queue its current track on each,
-/// starting from where it is now.
+/// Queue this device's current track on the others at its position.
 pub async fn sync_devices(
     State(state): State<Arc<AppState>>,
     Path(device_id): Path<String>,
@@ -231,8 +215,6 @@ pub async fn sync_devices(
         Some(ids) => ids,
         None => all_device_ids(&state).await?,
     };
-    // The leader is already where it is; queueing its own track back to it
-    // would restart what everything else is being lined up with.
     let followers: Vec<String> = followers
         .into_iter()
         .filter(|id| *id != device_id)
@@ -256,9 +238,7 @@ pub async fn sync_devices(
     })))
 }
 
-/// Where a follower should pick the leader's track up: the leader's position
-/// clamped short of the end, or zero for a live stream, which has no position
-/// to match.
+/// The leader's position clamped short of the end, or zero for a live stream.
 fn sync_offset(leader: &DeviceState, track: &AudioTrack) -> u64 {
     if track.is_live {
         return 0;

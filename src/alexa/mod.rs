@@ -1,22 +1,11 @@
 //! The Alexa skill: what an Echo asks of us, and the directives it gets back.
 //!
-//! A request is proved genuine, then answered. Both halves are grouped by
-//! subject into sibling modules, as [`crate::state`] and [`crate::handlers`]
-//! are:
-//!
-//! - [`verify`] — proving the request really came from Amazon, and from this
-//!   deployment's skill, which is what stands in for the Bearer auth `/alexa`
-//!   is exempt from
-//! - [`session`] — opening the skill: starting something, or picking up
-//!   whatever the launch interrupted
-//! - [`intent`] — the spoken commands, and the touch and remote controls that
-//!   amount to the same thing
-//! - [`event`] — what the AudioPlayer reports back: started, finished, failed
+//! - [`verify`] — proving a request came from Amazon, for this skill
+//! - [`session`] — opening the skill, and picking playback back up
+//! - [`intent`] — spoken commands, touch and remote controls
+//! - [`event`] — what the AudioPlayer reports back
 //! - [`next_up`] — choosing what plays next, and the token identifying it
 //! - [`response`] — the envelope, the speech, and the AudioPlayer directives
-//!
-//! The HTTP edge itself is [`crate::handlers::alexa_webhook`], which is the one
-//! caller of the verification re-exports and runs them before `handle_alexa`.
 
 mod event;
 mod intent;
@@ -38,10 +27,8 @@ struct ReqCtx<'a> {
     state: &'a Arc<AppState>,
     device_id: String,
     base_url: &'a str,
-    /// Language for spoken responses, from the request's locale.
     locale: String,
-    /// Whether this response may carry speech. Only spoken or launched sessions
-    /// may; AudioPlayer and PlaybackController responses are directives only.
+    /// AudioPlayer and PlaybackController responses may not carry speech.
     can_speak: bool,
 }
 
@@ -55,9 +42,8 @@ impl ReqCtx<'_> {
 pub async fn handle_alexa(state: &Arc<AppState>, body: Value, base_url: &str) -> Value {
     let req_type = body["request"]["type"].as_str().unwrap_or("");
 
-    // Alexa discards responses to SessionEndedRequest, so an empty body
-    // suffices. Returning before registration also keeps a session teardown
-    // from resurrecting a device the user just deleted from the web UI.
+    // Alexa discards the response. Returning before registration keeps a
+    // session teardown from resurrecting a device just deleted.
     if req_type == "SessionEndedRequest" {
         return alexa_response(json!({}));
     }
@@ -65,9 +51,7 @@ pub async fn handle_alexa(state: &Arc<AppState>, body: Value, base_url: &str) ->
     let locale = crate::locale::or_default(body["request"]["locale"].as_str());
     let can_speak = matches!(req_type, "LaunchRequest" | "IntentRequest");
 
-    // Every remaining request type acts on one specific device. Without a
-    // deviceId there is nothing to act on, and registering a placeholder would
-    // leave a phantom device that /api/play-all would then target.
+    // A placeholder would be a phantom device for /api/play-all to target.
     let Some(device_id) = body["context"]["System"]["device"]["deviceId"]
         .as_str()
         .filter(|id| !id.is_empty())
