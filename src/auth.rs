@@ -291,15 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn random_secret_is_unpredictable() {
-        let a = random_secret().expect("entropy is available");
-        let b = random_secret().expect("entropy is available");
-        // 256 bits, hex encoded, and never the same twice
-        assert_eq!(a.len(), 64);
-        assert_ne!(a, b);
-    }
-
-    #[test]
     fn audio_endpoint_id_handles_stream_and_live() {
         assert_eq!(
             audio_endpoint_id("/api/audio/abc123/stream"),

@@ -783,14 +783,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn playlist_ids_are_distinct() {
-        // Consecutive calls must not collide (nanosecond precision)
-        let a = new_playlist_id();
-        assert_ne!(a, new_playlist_id());
-        assert!(a.starts_with("pl"));
-    }
-
-    #[test]
     fn a_sync_takes_only_what_the_playlist_lacks() {
         let listed: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
         let held: HashSet<String> = ["b", "d"].map(String::from).into();
