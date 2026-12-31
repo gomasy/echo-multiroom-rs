@@ -153,6 +153,8 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
+            // Enter and Escape belong to the IME while it is converting.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter") onSubmit();
             if (e.key === "Escape") onCancel();
           }}
@@ -393,7 +395,7 @@ export function History({ active, initialData, refreshKey, currentTrack, playlis
     <div className="history-section">
       <div
         className="playlist-bar"
-        ref={tabReorder.barRef}
+        ref={tabReorder.attachBar}
         onPointerDown={tabReorder.handlePointerDown}
         onPointerMove={tabReorder.handlePointerMove}
         onPointerUp={tabReorder.handlePointerUp}

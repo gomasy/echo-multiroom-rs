@@ -335,8 +335,8 @@ interface TabReorderOptions {
 }
 
 /**
- * Drag-to-reorder for the playlist tabs (`data-playlist-id` buttons inside
- * `barRef`). The click that ends a drag is swallowed.
+ * Drag-to-reorder for the playlist tabs (`data-playlist-id` buttons inside the
+ * bar `attachBar` is the ref of). The click that ends a drag is swallowed.
  */
 export function usePlaylistTabReorder(playlists: Playlist[], opts: TabReorderOptions) {
   // Shown until a broadcast after the move arrives.
@@ -364,15 +364,17 @@ export function usePlaylistTabReorder(playlists: Playlist[], opts: TabReorderOpt
     ? pending.flatMap((id) => byId.get(id) ?? [])
     : playlists;
 
-  // Non-passive, so a touch drag can block page scroll.
-  useEffect(() => {
-    const bar = barRef.current;
-    if (!bar) return;
+  /** Attaches a non-passive listener, so a touch drag can block page scroll. */
+  const attachBar = useCallback((bar: HTMLDivElement) => {
+    barRef.current = bar;
     const onTouchMove = (e: TouchEvent) => {
       if (press.current?.dragging) e.preventDefault();
     };
     bar.addEventListener("touchmove", onTouchMove, { passive: false });
-    return () => bar.removeEventListener("touchmove", onTouchMove);
+    return () => {
+      barRef.current = null;
+      bar.removeEventListener("touchmove", onTouchMove);
+    };
   }, []);
 
   function reset() {
@@ -467,7 +469,7 @@ export function usePlaylistTabReorder(playlists: Playlist[], opts: TabReorderOpt
   }
 
   return {
-    barRef,
+    attachBar,
     ordered,
     dragId,
     dropIndex,

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { getStreamUrl, relayUrl } from "../api";
+import { getStreamUrl, isRelayUrl, relayUrl } from "../api";
 import { showApiError } from "../errors";
 import { formatTime } from "../format";
 import { t } from "../i18n";
@@ -22,7 +22,6 @@ export function PreviewPlayer({ track, onUnauthorized, showToast }: Props) {
   const baseRef = useRef(0);
   /** Debounces reopening, so a slider drag opens one relay */
   const reopenRef = useRef<ReturnType<typeof setTimeout>>(null);
-  const relayed = !!track.streamed;
   const [playing, setPlaying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [position, setPosition] = useState(0);
@@ -73,7 +72,7 @@ export function PreviewPlayer({ track, onUnauthorized, showToast }: Props) {
   function seek(positionSec: number) {
     const audio = audioRef.current;
     if (!audio || !srcRef.current) return;
-    if (relayed) {
+    if (isRelayUrl(srcRef.current)) {
       if (reopenRef.current) clearTimeout(reopenRef.current);
       reopenRef.current = setTimeout(() => {
         const wasPlaying = !audio.paused;
@@ -99,7 +98,7 @@ export function PreviewPlayer({ track, onUnauthorized, showToast }: Props) {
           setPlaying(false);
           setPosition(0);
           // Otherwise the next play would resume from the last seek
-          if (relayed && baseRef.current > 0) openAt(e.target as HTMLAudioElement, 0);
+          if (baseRef.current > 0) openAt(e.target as HTMLAudioElement, 0);
         }}
         onTimeUpdate={(e) =>
           setPosition(baseRef.current + (e.target as HTMLAudioElement).currentTime)}

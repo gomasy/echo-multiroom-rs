@@ -133,7 +133,7 @@ export function UrlInput({ onExtract, onUploaded, onUnauthorized, showToast }: P
           spellCheck={false}
           value={value}
           onChange={handleChange}
-          onKeyDown={(e) => { if (e.key === "Enter") submit(value); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) submit(value); }}
           onPaste={() => { pastedRef.current = true; }}
         />
         <button className="btn" onClick={() => submit(value)}>

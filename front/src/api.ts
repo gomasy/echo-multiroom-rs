@@ -159,6 +159,11 @@ export async function getStreamUrl(
   return data.url;
 }
 
+/** Read off the URL: the track may have been downloaded or released since it was listed. */
+export function isRelayUrl(streamUrl: string): boolean {
+  return streamUrl.includes("/relay?");
+}
+
 /** A streamed track's signed relay URL, opened `startSec` into the track */
 export function relayUrl(streamUrl: string, startSec: number): string {
   return startSec > 0 ? `${streamUrl}&start=${Math.round(startSec * 1000)}` : streamUrl;
