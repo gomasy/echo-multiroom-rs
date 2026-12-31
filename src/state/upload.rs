@@ -8,7 +8,7 @@ use super::model::AudioTrack;
 use super::remux::run_ffmpeg;
 use super::url::new_upload_id;
 use super::ytdlp::DownloadError;
-use super::{AUDIO_EXT, AppState, now_f64};
+use super::{AppState, audio_file_name, now_f64};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -76,10 +76,15 @@ impl AppState {
         let work = self.under_extract_slot(&upload.id, cancel, async |slot| {
             self.set_download_percent(&upload.id, 100.0).await;
 
-            let file_name = format!("{}.{AUDIO_EXT}", upload.id);
+            let file_name = audio_file_name(&upload.id);
             let staged = upload.dir.join(&file_name);
-            let is_aac = probed.codec == "aac";
-            let args = convert_args(&upload.source_path(), &staged, &title, &channel, is_aac);
+            let args = convert_args(
+                &upload.source_path(),
+                &staged,
+                &title,
+                &channel,
+                probed.copyable,
+            );
             run_ffmpeg(args, cancel)
                 .await
                 .map_err(|e| e.context("Failed to convert the file"))?;
@@ -144,14 +149,13 @@ fn clean(text: Option<&str>) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Audio only (cover art is a video stream), AAC copied and anything else
-/// encoded, tagged with what the library shows.
+/// Audio only (cover art is a video stream), copied or encoded, tagged with what the library shows.
 fn convert_args(
     source: &Path,
     output: &Path,
     title: &str,
     channel: &str,
-    is_aac: bool,
+    copy: bool,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = INPUT_LIMITS.map(Into::into).to_vec();
     args.extend(["-i".into(), source.into()]);
@@ -168,10 +172,9 @@ fn convert_args(
     );
     args.extend(["-metadata".into(), format!("title={title}").into()]);
     args.extend(["-metadata".into(), format!("artist={channel}").into()]);
-    let codec: &[&str] = if is_aac {
+    let codec: &[&str] = if copy {
         &["-c:a", "copy"]
     } else {
-        // Hi-res sources come down to rates every Echo plays.
         &[
             "-c:a",
             "aac",
@@ -188,7 +191,8 @@ fn convert_args(
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Probed {
-    codec: String,
+    /// AAC at a rate and channel count every Echo plays.
+    copyable: bool,
     duration: u64,
     title: Option<String>,
     artist: Option<String>,
@@ -200,7 +204,7 @@ async fn probe(path: &Path) -> Option<Probed> {
         .args(INPUT_LIMITS)
         .args(["-select_streams", "a:0", "-show_entries"])
         .arg(
-            "stream=codec_name:stream_tags=title,artist\
+            "stream=codec_name,sample_rate,channels:stream_tags=title,artist\
              :format=duration:format_tags=title,artist",
         )
         .args(["-of", "json"])
@@ -226,7 +230,9 @@ fn parse_probe(v: &Value) -> Option<Probed> {
             .and_then(|(_, value)| clean(value.as_str()))
     };
     Some(Probed {
-        codec: stream["codec_name"].as_str()?.to_string(),
+        copyable: stream["codec_name"] == "aac"
+            && matches!(stream["sample_rate"].as_str(), Some("44100" | "48000"))
+            && matches!(stream["channels"].as_u64(), Some(1 | 2)),
         duration: v["format"]["duration"]
             .as_str()
             .and_then(|d| d.parse::<f64>().ok())
@@ -250,13 +256,27 @@ mod tests {
         assert_eq!(
             probed,
             Some(Probed {
-                codec: "vorbis".into(),
+                copyable: false,
                 duration: 61,
                 title: Some("T".into()),
                 artist: Some("A".into()),
             })
         );
         assert_eq!(parse_probe(&json!({ "streams": [] })), None);
+    }
+
+    #[test]
+    fn only_aac_every_echo_plays_is_copied() {
+        for (codec, rate, channels, copyable) in [
+            ("aac", "44100", 2, true),
+            ("aac", "96000", 2, false),
+            ("aac", "48000", 6, false),
+            ("mp3", "44100", 2, false),
+        ] {
+            let stream = json!({ "codec_name": codec, "sample_rate": rate, "channels": channels });
+            let probed = parse_probe(&json!({ "streams": [stream] })).unwrap();
+            assert_eq!(probed.copyable, copyable, "{codec} {rate} {channels}");
+        }
     }
 
     #[test]

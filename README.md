@@ -283,7 +283,7 @@ Only listed hosts are accepted, and what was typed never reaches yt-dlp: a URL i
 
 ### Uploaded Files
 
-「音声ファイルを追加」 sends a file to `POST /api/tracks/upload`, with a title and artist if given; a blank title falls back to the file's own tag, then its name. MP4/M4A, MP3, FLAC, WAV, Ogg, WebM/Matroska, AAC and AIFF are read. AAC is copied and anything else is encoded to 192 kbps AAC, and the result is served like any cached track. The limit is 1 GiB; a reverse proxy in front may set a lower one (nginx's `client_max_body_size` defaults to 1 MB).
+「音声ファイルを追加」 sends a file to `POST /api/tracks/upload`, with a title and artist if given; a blank title falls back to the file's own tag, then its name. MP4/M4A, MP3, FLAC, WAV, Ogg, WebM/Matroska, AAC and AIFF are read. AAC at 44.1 or 48 kHz with up to two channels is copied and anything else is encoded to 192 kbps AAC, and the result is served like any cached track. The limit is 1 GiB; a reverse proxy in front may set a lower one (nginx's `client_max_body_size` defaults to 1 MB).
 
 The converted file in `audio_cache/` is the only copy, which changes a few things:
 
