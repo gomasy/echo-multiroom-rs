@@ -18,11 +18,15 @@ pub const VERSION: &str = concat!(
 );
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, patch, post};
 use state::AppState;
 use std::net::SocketAddr;
 use std::process;
+
+/// An export of a large library outgrows axum's 2 MB default.
+const IMPORT_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -126,7 +130,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/cache/cleanup", post(handlers::cleanup_cache))
         .route("/api/cache/repair", post(handlers::repair_cache))
         .route("/api/library/export", get(handlers::export_library))
-        .route("/api/library/import", post(handlers::import_library))
+        .route(
+            "/api/library/import",
+            post(handlers::import_library).layer(DefaultBodyLimit::max(IMPORT_MAX_BYTES)),
+        )
         .route("/alexa", post(handlers::alexa_webhook))
         .route(auth::WS_PATH, get(handlers::ws_upgrade))
         // Only the routes above are wrapped: the static files stay public so
