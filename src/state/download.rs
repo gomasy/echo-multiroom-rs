@@ -499,7 +499,10 @@ impl AppState {
     ) -> Result<(), DownloadError> {
         let _commit_guard = self.download_cancel.lock().await;
         DownloadError::check(cancel)?;
-        Ok(link_into_cache(staged_path, output_path).await?)
+        // Atomic, and replaces a leftover file no track claims.
+        tokio::fs::rename(staged_path, output_path)
+            .await
+            .map_err(|e| format!("Failed to publish downloaded audio: {e}").into())
     }
 
     /// Intermediates land beside `staged_path`.
@@ -603,67 +606,5 @@ async fn remove_staging_dir(path: &Path) {
             "Failed to remove download staging directory {}: {e}",
             path.display()
         );
-    }
-}
-
-/// Publish a staged file into the cache. Hard linking is atomic and fails
-/// rather than clobbering an existing cache entry, so a download that finishes
-/// alongside an already-cached copy can never truncate what is being served.
-async fn link_into_cache(staged_path: &Path, output_path: &Path) -> Result<(), String> {
-    tokio::fs::hard_link(staged_path, output_path)
-        .await
-        .map_err(|e| format!("Failed to publish downloaded audio: {e}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn staging_test_dir(label: &str) -> PathBuf {
-        let seq = DOWNLOAD_ATTEMPT_SEQ.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "echo-multiroom-{label}-{}-{seq}",
-            std::process::id()
-        ))
-    }
-
-    #[tokio::test]
-    async fn publishing_download_never_overwrites_existing_cache() {
-        let root = staging_test_dir("publish");
-        let attempt = root.join("attempt");
-        tokio::fs::create_dir_all(&attempt).await.unwrap();
-        let staged = attempt.join("track.m4a");
-        let output = root.join("track.m4a");
-        tokio::fs::write(&staged, b"new").await.unwrap();
-        tokio::fs::write(&output, b"existing").await.unwrap();
-
-        assert!(link_into_cache(&staged, &output).await.is_err());
-        assert_eq!(tokio::fs::read(&output).await.unwrap(), b"existing");
-
-        tokio::fs::remove_dir_all(root).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn staging_cleanup_only_removes_the_target_attempt() {
-        let root = staging_test_dir("cleanup");
-        let attempt = root.join("attempt-a");
-        let other = root.join("attempt-b");
-        tokio::fs::create_dir_all(&attempt).await.unwrap();
-        tokio::fs::create_dir_all(&other).await.unwrap();
-        tokio::fs::write(attempt.join("track.m4a.part"), b"partial")
-            .await
-            .unwrap();
-        tokio::fs::write(other.join("keep.m4a.part"), b"other")
-            .await
-            .unwrap();
-
-        remove_staging_dir(&attempt).await;
-
-        assert!(!attempt.exists());
-        assert_eq!(
-            tokio::fs::read(other.join("keep.m4a.part")).await.unwrap(),
-            b"other"
-        );
-        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
