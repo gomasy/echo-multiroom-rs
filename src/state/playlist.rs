@@ -44,9 +44,13 @@ static ADD_PLAYLIST_TRACKS_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then
             return 0
         end
-        for i = 2, #ARGV do
-            redis.call('LREM', KEYS[2], 0, ARGV[i])
-            redis.call('RPUSH', KEYS[2], ARGV[i])
+        for i = 3, #ARGV do
+            if ARGV[2] == 'move' then
+                redis.call('LREM', KEYS[2], 0, ARGV[i])
+            end
+            if ARGV[2] == 'move' or not redis.call('LPOS', KEYS[2], ARGV[i]) then
+                redis.call('RPUSH', KEYS[2], ARGV[i])
+            end
         end
         return 1
         ",
@@ -333,7 +337,7 @@ impl AppState {
     ) -> (usize, WriteOutcome) {
         let mut written = 0;
         for chunk in track_ids.chunks(PLAYLIST_APPEND_CHUNK) {
-            match self.append_playlist_chunk(playlist_id, chunk).await {
+            match self.append_to_playlist(playlist_id, chunk, "move").await {
                 WriteOutcome::Written => written += chunk.len(),
                 stopped => return (written, stopped),
             }
@@ -341,7 +345,13 @@ impl AppState {
         (written, WriteOutcome::Written)
     }
 
-    async fn append_playlist_chunk(&self, playlist_id: &str, track_ids: &[&str]) -> WriteOutcome {
+    /// `placed` is "keep" or "move" (see [`ADD_PLAYLIST_TRACKS_SCRIPT`]).
+    async fn append_to_playlist(
+        &self,
+        playlist_id: &str,
+        track_ids: &[&str],
+        placed: &str,
+    ) -> WriteOutcome {
         // Serialized with reorder's read-then-replace.
         let _guard = self.order_lock.lock().await;
         let mut conn = self.redis.clone();
@@ -349,7 +359,8 @@ impl AppState {
         invocation
             .key(REDIS_KEY_PLAYLISTS)
             .key(playlist_key(playlist_id))
-            .arg(playlist_id);
+            .arg(playlist_id)
+            .arg(placed);
         for track_id in track_ids {
             invocation.arg(*track_id);
         }
@@ -624,7 +635,10 @@ impl AppState {
             let (state, cancel, playlist) = (&state, &cancel, &playlist);
             job.run(&video_ids, cancel, |video_id| async move {
                 let track = state.extract_audio(&video_id, mode, cancel).await?;
-                match state.add_playlist_track(&playlist.id, &track.id).await {
+                let added = state
+                    .append_to_playlist(&playlist.id, &[&track.id], "keep")
+                    .await;
+                match added {
                     WriteOutcome::Written => {
                         let mut conn = state.redis.clone();
                         warn_redis!(
@@ -663,6 +677,9 @@ async fn expand_playlist(
         &[
             "--dump-single-json",
             "--flat-playlist",
+            // Private and deleted videos would count as new on every sync.
+            "--compat-options",
+            "no-youtube-unavailable-videos",
             "--playlist-items",
             &items,
             &url,

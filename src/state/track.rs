@@ -255,32 +255,27 @@ impl AppState {
         new_index: usize,
     ) -> ReorderOutcome {
         let _guard = self.order_lock.lock().await;
-        let (key, ids) = match playlist_id {
+        // Edited as stored, so import placeholders survive; `new_index` counts
+        // only the tracks the client sees.
+        let (key, stored, listed) = match playlist_id {
             Some(pid) => {
-                let mut ids = self.playlist_track_ids(pid).await;
-                if !move_id(&mut ids, track_id, new_index) {
-                    return ReorderOutcome::NotInList;
-                }
-                (playlist_key(pid), ids)
+                let stored = self.playlist_track_ids(pid).await;
+                let known = self.fetch_tracks_for(stored.iter()).await;
+                let mut listed = stored.clone();
+                listed.retain(|id| known.contains_key(id));
+                (playlist_key(pid), stored, listed)
             }
             None => {
-                // Edited as stored, not rebuilt from list_tracks, so import
-                // placeholders survive.
                 let Ok(stored) = self.try_track_order().await else {
                     return ReorderOutcome::Failed;
                 };
-                // `new_index` counts within the library view.
-                let listed: Vec<String> = self
-                    .unfiled_tracks()
-                    .await
-                    .into_iter()
-                    .map(|t| t.id)
-                    .collect();
-                let Some(ids) = move_in_library_order(stored, &listed, track_id, new_index) else {
-                    return ReorderOutcome::NotInList;
-                };
-                (REDIS_KEY_TRACKS_ORDER.to_string(), ids)
+                let listed = self.unfiled_tracks().await;
+                let listed = listed.into_iter().map(|t| t.id).collect();
+                (REDIS_KEY_TRACKS_ORDER.to_string(), stored, listed)
             }
+        };
+        let Some(ids) = move_listed(stored, &listed, track_id, new_index) else {
+            return ReorderOutcome::NotInList;
         };
 
         if self.write_order_list(&key, &ids).await {
@@ -584,10 +579,10 @@ pub(super) fn move_id(ids: &mut Vec<String>, id: &str, new_index: usize) -> bool
     true
 }
 
-/// The stored library order after moving `track_id` to `new_index` of
+/// The stored order after moving `track_id` to `new_index` of
 /// `listed` (what the client sees). `stored` may hold placeholders, so the
 /// index is resolved via the neighbouring listed track.
-fn move_in_library_order(
+fn move_listed(
     mut stored: Vec<String>,
     listed: &[String],
     track_id: &str,
@@ -786,7 +781,7 @@ mod tests {
         // "p1" and "p2" are import placeholders: stored, never listed
         let stored = ids(&["p1", "p2", "a", "b", "c"]);
         let listed = ids(&["a", "b", "c"]);
-        let moved = |id, to| move_in_library_order(stored.clone(), &listed, id, to);
+        let moved = |id, to| move_listed(stored.clone(), &listed, id, to);
         assert_eq!(moved("a", 2), Some(ids(&["p1", "p2", "b", "c", "a"])));
         assert_eq!(moved("c", 0), Some(ids(&["p1", "p2", "c", "a", "b"])));
         assert_eq!(moved("zz", 0), None);
@@ -797,7 +792,7 @@ mod tests {
         let stored = ids(&["a", "p", "b"]);
         let listed = ids(&["a", "b", "new"]);
         assert_eq!(
-            move_in_library_order(stored, &listed, "a", 1),
+            move_listed(stored, &listed, "a", 1),
             Some(ids(&["p", "b", "a", "new"]))
         );
     }
